@@ -206,11 +206,10 @@ function approachRows() {
 	})
 }
 
-/** Round 4's four ways of writing, per model, with its own checks and cost. */
+/** Round 4's four ways of writing, per model, with its own checks. */
 function round4Rows() {
 	return lines.flatMap((line) => {
 		const run = runInfo(line.id, currentRound.id)!
-		const projection = round4.cost.projection.find((p) => p.run === run.key)
 		return APPROACHES.filter((a) => currentRound.approaches.includes(a.id)).map(
 			(approach) => {
 				const m = round3.textMeasures.all[run.key]?.[approach.id] as
@@ -228,7 +227,6 @@ function round4Rows() {
 					evidence: m?.evidence ?? null,
 					uncertain: m?.uncertain ?? null,
 					places: m ? `${m.placesNamed} / ${m.placesTotal}` : '—',
-					full: projection?.full[approach.id] ?? null,
 					texts: m?.texts ?? 0,
 				}
 			},
@@ -304,7 +302,6 @@ export async function loader() {
 		round: currentRound,
 		round4: {
 			date: round4.date,
-			sample: round4.cost.sample,
 			runs: runs4,
 			notes: notes4,
 			approaches: round4Rows(),
@@ -428,15 +425,9 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 					<p className="font-body text-prose measure">
 						Your favourite in round 3 was Claude’s text written from the
 						keywords. Round 4 keeps all three ways of writing and adds the one
-						you suggested, a synthesis of both models’ keyword texts. The last
-						column is what a run over the whole collection would cost per model,
-						keywords included, at list price.
+						you suggested, a synthesis of both models’ keyword texts.
 					</p>
 					<Round4Table rows={r4.approaches} />
-					<p className="font-body text-prose-sm text-ground-muted measure">
-						The round-4 sample, all four ways and the keywords, cost $
-						{r4.sample.toFixed(2)}.
-					</p>
 				</Section>
 
 				<Section n={3} heading="The evidence beside each text">
@@ -542,9 +533,8 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 						<p>
 							<strong>Our reading.</strong> Claude Opus 5.5’s direct texts
 							already carry most of what you asked for. The keyword version adds
-							the most visible gain for almost no extra cost: more of the places
-							named, more titles in quotation marks, and otherwise much the same
-							text.
+							the most visible gain: more of the places named, more titles in
+							quotation marks, and otherwise much the same text.
 						</p>
 						<p>
 							The synthesis helps the weaker draft more than the stronger one.
@@ -554,9 +544,8 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 							comes over from Claude’s draft. The two syntheses come out close
 							to each other and close to Claude’s draft, and Claude as
 							synthesiser brings back some of the hedges. Since a synthesis
-							needs both models’ texts first, it roughly doubles the cost. It is
-							worth it if GPT stays in the line-up, and much less so if it does
-							not.
+							needs both models’ texts first, it is worth it if GPT stays in the
+							line-up, and much less so if it does not.
 						</p>
 						<p>
 							Which text reads best is your call, not a count’s. Two sheets that
@@ -745,7 +734,6 @@ function Round4Table({ rows }: { rows: LoaderData['round4']['approaches'] }) {
 		'Conditional DE',
 		'Evidence (uncertain)',
 		'Places named',
-		'Full run',
 	]
 	return (
 		<div className="overflow-x-auto">
@@ -815,14 +803,7 @@ function Round4Table({ rows }: { rows: LoaderData['round4']['approaches'] }) {
 									? '—'
 									: `${row.evidence} (${row.uncertain})`}
 							</td>
-							<td className="py-2 pr-4 text-right tabular-nums">
-								{row.places}
-							</td>
-							<td className="py-2 text-right tabular-nums">
-								{row.full == null
-									? '—'
-									: `$${row.full.toLocaleString('en-US')}`}
-							</td>
+							<td className="py-2 text-right tabular-nums">{row.places}</td>
 						</tr>
 					))}
 				</tbody>
