@@ -307,14 +307,6 @@ export type Round4Note = {
 export type Round4 = {
 	date: string
 	notes: Array<Round4Note>
-	cost: {
-		sample: number
-		projection: Array<{
-			run: RunKey
-			perSheet: Record<'keywords' | ApproachId, number>
-			full: Record<ApproachId, number>
-		}>
-	}
 }
 
 export type NoteId =
@@ -376,16 +368,6 @@ export type Round3 = {
 		MeasureScope,
 		Record<RunKey, Partial<Record<ApproachId, TextRuleMeasure>>>
 	>
-	cost: {
-		/** USD, the whole round-3 sample. */
-		sample: number
-		projection: Array<{
-			run: RunKey
-			perSheet: Record<'keywords' | ApproachId, number>
-			full: Record<ApproachId, number>
-		}>
-		corpus: Record<MediumId, number>
-	}
 }
 
 /** Counted off the texts themselves by the prep script, never asserted. */

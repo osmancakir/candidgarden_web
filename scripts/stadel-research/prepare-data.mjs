@@ -45,7 +45,6 @@ const importResearch = (path) =>
 	import(pathToFileURL(join(RESEARCH_ROOT, path)).href)
 
 const ruleChecks = await importResearch('src/lib/rule-checks.js')
-const pricing = await importResearch('src/lib/pricing.js')
 
 /**
  * Every model that has run in experiment 03, newest first.
@@ -620,22 +619,6 @@ function addUsage(total, usage) {
 	return total
 }
 
-/** "openai-gpt-6.1-sol" → the { provider, version } the research repo prices. */
-function researchModel(modelId) {
-	const [provider, ...rest] = modelId.split('-')
-	return { provider, version: rest.join('-') }
-}
-
-/** What one record cost, in USD, at the provider's list price. */
-function recordCost(modelId, usage) {
-	if (!usage) return 0
-	const model = researchModel(modelId)
-	return pricing.costOf(
-		pricing.normalizeUsage(model.provider, usage),
-		pricing.priceFor(model),
-	)
-}
-
 const round = (n, places = 2) => Math.round(n * 10 ** places) / 10 ** places
 const sum = (xs) => xs.reduce((a, b) => a + b, 0)
 
@@ -701,26 +684,12 @@ const rawKeywords = new Map()
 const rawTexts = new Map()
 /** Tokens per pilot model, for the pilot's roster table. */
 const usage = {}
-/** USD, per run key → task → medium → { records, usd }. */
-const cost = {}
 
 const checkWork = (task, run, slug, medium) => {
 	if (!workBySlugAndMedium.has(`${medium.id}:${slug}`)) {
 		throw new Error(`${task}: ${run} returned unknown work ${slug}`)
 	}
 }
-
-const addCost = (key, task, mediumId, modelId, records) => {
-	cost[key] ??= {}
-	cost[key][task] ??= {}
-	cost[key][task][mediumId] = {
-		records: records.length,
-		usd: sum(records.map((r) => recordCost(modelId, r.usage))),
-	}
-}
-
-/** The rounds whose usage is priced: the two the pages report a cost for. */
-const COSTED_ROUNDS = new Set(['round3', 'round4'])
 
 for (const roundDef of ROUNDS) {
 	for (const medium of MEDIA) {
@@ -785,13 +754,6 @@ for (const roundDef of ROUNDS) {
 							: {}),
 					}
 				}
-				if (COSTED_ROUNDS.has(roundDef.id)) {
-					addCost(key, approach.id, medium.id, modelId, textRecords)
-				}
-			}
-
-			if (COSTED_ROUNDS.has(roundDef.id)) {
-				addCost(key, 'keywords', medium.id, modelId, tagRecords)
 			}
 
 			if (roundDef.id === 'pilot') {
@@ -997,103 +959,9 @@ const spotChecks = SPOT_CHECKS.map((check) => {
 })
 
 // ---------------------------------------------------------------------------
-// Cost of round 3, and what a full run would cost
+// The collection the sample is drawn from
 
 const corpusCounts = { prints: 2041, drawings: 706 }
-
-/** USD per sheet for one run and task, averaged over one medium. */
-const perSheet = (key, task, mediumId) => {
-	const entry = cost[key]?.[task]?.[mediumId]
-	return entry?.records ? entry.usd / entry.records : 0
-}
-
-const keysOf = (roundId) =>
-	ROUNDS.find((r) => r.id === roundId).models.map((id) => runKey(roundId, id))
-const round3Keys = keysOf('round3')
-const round4Keys = keysOf('round4')
-
-/** USD for one round's sample, every task and medium. */
-const sampleCostOf = (keys) =>
-	round(
-		sum(
-			keys.flatMap((key) =>
-				Object.values(cost[key] ?? {}).flatMap((byMedium) =>
-					Object.values(byMedium).map((e) => e.usd),
-				),
-			),
-		),
-	)
-const sampleCost = sampleCostOf(round3Keys)
-
-/**
- * The full collection, per way of writing and per model. Each scenario includes
- * the keywords, because the museum receives both. The synthesis needs both
- * models' direct texts before it can start, so its price carries both.
- */
-const projectionFor = (keys, tasks) =>
-	keys.map((key) => {
-		const scenario = (tasks) =>
-			round(
-				sum(
-					MEDIA.map(
-						(m) =>
-							corpusCounts[m.id] *
-							sum(tasks.map(([k, task]) => perSheet(k, task, m.id))),
-					),
-				),
-				0,
-			)
-		return {
-			run: key,
-			perSheet: Object.fromEntries(
-				['keywords', ...tasks].map((task) => [
-					task,
-					round(
-						sum(
-							MEDIA.map((m) => perSheet(key, task, m.id) * corpusCounts[m.id]),
-						) / sum(Object.values(corpusCounts)),
-						3,
-					),
-				]),
-			),
-			full: {
-				direct: scenario([
-					[key, 'keywords'],
-					[key, 'direct'],
-				]),
-				fromKeywords: scenario([
-					[key, 'keywords'],
-					[key, 'fromKeywords'],
-				]),
-				synthesis: scenario([
-					[key, 'keywords'],
-					...keys.map((k) => [k, 'direct']),
-					[key, 'synthesis'],
-				]),
-				// Both models' keywords and keyword texts come first.
-				...(tasks.includes('synthesisFromKeywords')
-					? {
-							synthesisFromKeywords: scenario([
-								...keys.map((k) => [k, 'keywords']),
-								...keys.map((k) => [k, 'fromKeywords']),
-								[key, 'synthesisFromKeywords'],
-							]),
-						}
-					: {}),
-			},
-		}
-	})
-const projection = projectionFor(round3Keys, [
-	'direct',
-	'fromKeywords',
-	'synthesis',
-])
-const projection4 = projectionFor(round4Keys, [
-	'direct',
-	'fromKeywords',
-	'synthesis',
-	'synthesisFromKeywords',
-])
 
 // ---------------------------------------------------------------------------
 // Round 2, measured as it was reported in August
@@ -1611,12 +1479,10 @@ const manifest = {
 		spotChecks,
 		keywordMeasures,
 		textMeasures,
-		cost: { sample: sampleCost, projection, corpus: corpusCounts },
 	},
 	round4: {
 		date: currentRound.date,
 		notes: round4Notes,
-		cost: { sample: sampleCostOf(round4Keys), projection: projection4 },
 	},
 	/**
 	 * The patterns the text marks use, taken from the research repo's rule
