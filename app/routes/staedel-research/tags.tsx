@@ -10,6 +10,7 @@ import { cn } from '#app/utils/misc.tsx'
 import {
 	DiffKeyword,
 	DiffLegend,
+	markForRound,
 	MediumSwitch,
 	Plate,
 	PromptDisclosure,
@@ -34,9 +35,11 @@ import {
 	modelInfo,
 	notesForWork,
 	pagerFor,
+	previousRound,
 	promptFor,
 	resolveSelection,
 	round3,
+	roundInfo,
 	runInfo,
 	spotCheckForWork,
 	worksInMedium,
@@ -53,6 +56,7 @@ import {
 	type FlagCheck,
 	type LineId,
 	type MediumId,
+	type RoundId,
 	type TagField,
 } from './+shared/schema.ts'
 import { type Route } from './+types/tags.ts'
@@ -99,7 +103,7 @@ function ruleTable(medium: MediumId) {
 	const measures = round3.keywordMeasures[medium]
 	return {
 		lines: lines.map((line) => {
-			const before = runInfo(line.id, 'revision')!
+			const before = runInfo(line.id, previousRound.id)!
 			const after = runInfo(line.id, currentRound.id)!
 			return {
 				id: line.id,
@@ -120,7 +124,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 	const sheets = worksInMedium(medium)
 
 	const current = runInfo(line, currentRound.id)!
-	const previous = runInfo(line, 'revision')!
+	const previous = runInfo(line, previousRound.id)!
 	const other = runInfo(otherLine, currentRound.id)!
 
 	const lineOptions = lines.map((l) => {
@@ -153,10 +157,11 @@ export async function loader({ request }: Route.LoaderArgs) {
 						? {
 								...spot,
 								runs: spot.runs.map((r) => {
-									const [round, model] = r.run.split('/') as [string, string]
+									const [round, model] = r.run.split('/') as [RoundId, string]
 									return {
 										...r,
-										round: round === 'round3' ? 'Round 3' : 'Round 2',
+										round: roundInfo(round).label,
+										mark: markForRound(round),
 										model: modelInfo(model)?.label ?? model,
 									}
 								}),
@@ -171,6 +176,10 @@ export async function loader({ request }: Route.LoaderArgs) {
 		: null
 
 	return {
+		/** The two rounds the page compares, for its wording. */
+		roundNow: currentRound.label,
+		roundBefore: previousRound.label,
+		markNow: markForRound(currentRound.id),
 		medium,
 		line,
 		compare,
@@ -212,8 +221,20 @@ export async function loader({ request }: Route.LoaderArgs) {
 }
 
 export default function StadelTags({ loaderData }: Route.ComponentProps) {
-	const { medium, line, lineOptions, prompt, sheets, work, rows, current } =
-		loaderData
+	const {
+		medium,
+		line,
+		lineOptions,
+		prompt,
+		sheets,
+		work,
+		rows,
+		current,
+		roundNow,
+		roundBefore,
+	} = loaderData
+	const now = roundNow.toLowerCase()
+	const before = roundBefore.toLowerCase()
 	const hrefWith = useHrefWith()
 
 	return (
@@ -225,13 +246,14 @@ export default function StadelTags({ loaderData }: Route.ComponentProps) {
 							Task 1 · Iconographic keywords
 						</Data>
 						<Display as="h1" size="chapter" className="measure-wide">
-							What round 3 changed, value by value
+							What {now} changed, value by value
 						</Display>
 						<p className="font-body text-prose-lg measure mt-6">
-							Open any sheet to see one model’s round-3 keywords against its
-							round-2 keywords: every value marked as kept, new, dropped or
+							Open any sheet to see one model’s {now} keywords against its{' '}
+							{before} keywords: every value marked as kept, new, dropped or
 							moved to another field. The comparison with your own record, and
-							with the other model, is a switch on the same page.
+							with the other model, is a switch on the same page. Round 4’s
+							keywords are the ones its keyword texts were written from.
 						</p>
 					</div>
 					<div className="flex flex-col justify-end gap-3 lg:col-span-4">
@@ -246,11 +268,12 @@ export default function StadelTags({ loaderData }: Route.ComponentProps) {
 
 			<div className="container flex flex-col gap-8 pb-16">
 				<RevisionNotice
+					kind={loaderData.markNow}
 					caption={`the rules of your notes, counted on the ${mediumGerman(medium)} sample`}
 				>
 					<p>
-						Each row counts the values an automatic check flags, in round 2 and
-						in round 3, across the 20 sheets of this medium. The checks are word
+						Each row counts the values an automatic check flags, in {before} and
+						in {now}, across the 20 sheets of this medium. The checks are word
 						lists and patterns, so a count is an indicator rather than a
 						verdict. Flagged values carry a ⚑ on every sheet, so you can judge
 						each one yourself.
@@ -260,7 +283,7 @@ export default function StadelTags({ loaderData }: Route.ComponentProps) {
 
 				<PromptDisclosure
 					prompt={prompt}
-					label={`The round-3 keyword prompt for ${mediumGerman(medium)}, in full`}
+					label={`The ${now} keyword prompt for ${mediumGerman(medium)}, in full`}
 				/>
 
 				<SelectionConsole
@@ -274,7 +297,7 @@ export default function StadelTags({ loaderData }: Route.ComponentProps) {
 					summary={
 						work
 							? `${work.objectNumber} · ${current.label}`
-							: `${sheets.length} sheets · ${current.label} · round 3`
+							: `${sheets.length} sheets · ${current.label} · ${now}`
 					}
 				/>
 
@@ -286,7 +309,12 @@ export default function StadelTags({ loaderData }: Route.ComponentProps) {
 						hrefWith={hrefWith}
 					/>
 				) : rows ? (
-					<SheetGrid rows={rows} line={line} hrefWith={hrefWith} />
+					<SheetGrid
+						rows={rows}
+						line={line}
+						hrefWith={hrefWith}
+						span={`${before} → ${now}`}
+					/>
 				) : (
 					<NoRecords>No sheets in this medium.</NoRecords>
 				)}
@@ -296,7 +324,7 @@ export default function StadelTags({ loaderData }: Route.ComponentProps) {
 }
 
 /**
- * Round 2 against round 3 for each rule, per model. The total number of values
+ * The previous round against the current one for each rule, per model. The total number of values
  * is the first row, because it fell, and a reader should weigh the falling flag
  * counts against it rather than discover it later.
  */
@@ -389,10 +417,13 @@ function SheetGrid({
 	rows,
 	line,
 	hrefWith,
+	span,
 }: {
 	rows: NonNullable<Awaited<ReturnType<typeof loader>>['rows']>
 	line: LineId
 	hrefWith: (changes: Record<string, string | number | null>) => string
+	/** "round 3 → round 4", for the tooltips. */
+	span: string
 }) {
 	return (
 		<div className="grid gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -438,7 +469,7 @@ function SheetGrid({
 							</div>
 							<div
 								className="flex items-baseline gap-2"
-								title="Keyword values, round 2 → round 3"
+								title={`Keyword values, ${span}`}
 							>
 								<Data className="text-ground-muted">Values</Data>
 								<Data className="tabular-nums">
@@ -447,7 +478,7 @@ function SheetGrid({
 							</div>
 							<div
 								className="flex items-baseline gap-2"
-								title="Values an automatic check flags, round 2 → round 3"
+								title={`Values an automatic check flags, ${span}`}
 							>
 								<Data className="text-stamp-fg">⚑</Data>
 								<Data className="tabular-nums">
@@ -521,7 +552,10 @@ function SheetView({
 					label={`Compare ${current.label} with`}
 					current={compare}
 					options={[
-						{ id: 'previous', label: `Round 2 · ${previous.label}` },
+						{
+							id: 'previous',
+							label: `${data.roundBefore} · ${previous.label}`,
+						},
 						{ id: 'museum', label: 'Städel record' },
 						{ id: 'other', label: other.label },
 					]}
@@ -546,6 +580,8 @@ function SheetView({
 					changesOnly={changesOnly}
 					beforeLabel={previous.label}
 					afterLabel={current.label}
+					beforeRound={data.roundBefore.toLowerCase()}
+					afterRound={data.roundNow.toLowerCase()}
 				/>
 			) : (
 				<SideBySide
@@ -562,7 +598,7 @@ function SheetView({
 									subheading: `${other.provider} · ${sheet.theirs.total} values`,
 									record: sheet.theirs.fields,
 									flags: sheet.theirs.flags,
-									mark: 'round3',
+									mark: data.markNow,
 								}
 					}
 					right={{
@@ -570,7 +606,7 @@ function SheetView({
 						subheading: `${current.provider} · ${sheet.now.total} values`,
 						record: sheet.now.fields,
 						flags: sheet.now.flags,
-						mark: 'round3',
+						mark: data.markNow,
 					}}
 				/>
 			)}
@@ -606,9 +642,7 @@ function SpotCheckTable({
 						className="border-rule flex flex-col gap-x-4 gap-y-1 border-t py-2 sm:flex-row sm:items-baseline"
 					>
 						<div className="flex shrink-0 items-baseline gap-3 sm:w-72">
-							<RevisionMark
-								kind={run.round === 'Round 3' ? 'round3' : 'revised'}
-							/>
+							<RevisionMark kind={run.mark} />
 							<span className="font-body text-prose-sm">{run.model}</span>
 						</div>
 						{run.hits.length ? (
@@ -643,17 +677,21 @@ function SpotCheckTable({
 	)
 }
 
-/** Round 2 against round 3 in one column: the diff, by the four bands. */
+/** The previous round against the current one in one column: the diff, by the four bands. */
 function DiffView({
 	diff,
 	changesOnly,
 	beforeLabel,
 	afterLabel,
+	beforeRound,
+	afterRound,
 }: {
 	diff: KeywordDiff
 	changesOnly: boolean
 	beforeLabel: string
 	afterLabel: string
+	beforeRound: string
+	afterRound: string
 }) {
 	const t = diff.totals
 	const moved = t.movedIn
@@ -664,12 +702,13 @@ function DiffView({
 		<div className="flex flex-col gap-8">
 			<div className="flex flex-col gap-3">
 				<p className="font-body text-prose measure">
-					<strong>{afterLabel}</strong> (round 3) against{' '}
-					<strong>{beforeLabel}</strong> (round 2):{' '}
+					<strong>{afterLabel}</strong> ({afterRound}) against{' '}
+					<strong>{beforeLabel}</strong> ({beforeRound}):{' '}
 					<span className="text-link">{t.added} new</span>,{' '}
 					<span className="text-ground-muted">{t.removed} dropped</span>,{' '}
 					{moved} moved to another field, {t.kept} kept. Automatic checks flag{' '}
-					{diff.flagsBefore} values in round 2 and {diff.flagsAfter} in round 3.
+					{diff.flagsBefore} values in {beforeRound} and {diff.flagsAfter} in{' '}
+					{afterRound}.
 				</p>
 				<DiffLegend />
 			</div>

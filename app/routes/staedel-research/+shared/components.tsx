@@ -19,7 +19,9 @@ import {
 	type FlagCheck,
 	type KeywordFlag,
 	type MediumId,
+	type Evidence,
 	type Note,
+	type RoundId,
 	type TagField,
 	type TagRecord,
 	type TagValue,
@@ -46,19 +48,26 @@ const SECTIONS = [
 /* --------------------------------------------------------------------------
    Marking the rounds.
 
-   These pages carry three generations of output at once: the pilot of
-   1 August, the revision of 25 August, and round 3 of 5 October. A reader who
+   These pages carry four generations of output at once: the pilot of
+   1 August, the revision of 25 August, round 3 of 5 October and round 4 of
+   18 November. A reader who
    cannot tell which is which will either dismiss the new work or credit the
    old, so the round is marked wherever output appears rather than explained
    once at the top.
    -------------------------------------------------------------------------- */
 
 const REVISION_MARKS = {
+	round4: {
+		label: 'Round 4 · 18 Nov',
+		title:
+			'Run on 18 November 2026 with GPT-6.2 Sol and Claude Opus 5.5, after the museum’s notes on round 3: evidence for places and saints, no derogatory words, associations marked as readings.',
+		className: 'border-link text-link',
+	},
 	round3: {
 		label: 'Round 3 · 5 Oct',
 		title:
 			'Run on 5 October 2026 with GPT-6.1 Sol and Claude Opus 5.5, after the museum’s notes on round 2.',
-		className: 'border-link text-link',
+		className: 'border-rule-strong text-ground-fg',
 	},
 	revised: {
 		// Must match the revision round's date in scripts/stadel-research/prepare-data.mjs.
@@ -68,14 +77,14 @@ const REVISION_MARKS = {
 		className: 'border-rule-strong text-ground-fg',
 	},
 	finalist: {
-		label: 'Round 3',
+		label: 'Round 4',
 		title: 'One of the two models the current round runs.',
 		className: 'border-link text-link',
 	},
 	previous: {
-		label: 'Round 2',
+		label: 'Earlier round',
 		title:
-			'A finalist of 25 August, replaced in round 3 by its provider’s successor model.',
+			'A finalist of an earlier round, replaced by its provider’s successor model.',
 		className: 'border-rule-strong text-ground-fg',
 	},
 	pilot: {
@@ -100,8 +109,9 @@ const REVISION_MARKS = {
 export type RevisionMarkKind = keyof typeof REVISION_MARKS
 
 /** The mark for output of a given round. */
-export function markForRound(round: 'pilot' | 'revision' | 'round3') {
-	return round === 'round3' ? 'round3' : round === 'revision' ? 'revised' : 'pilot'
+export function markForRound(round: RoundId): RevisionMarkKind {
+	if (round === 'round4' || round === 'round3') return round
+	return round === 'revision' ? 'revised' : 'pilot'
 }
 
 /** The mark itself: mono, bordered, sized to sit beside a heading. */
@@ -385,7 +395,10 @@ export function FlagTags({ flags }: { flags?: Array<FlagCheck> }) {
 	)
 }
 
-const DIFF_STYLES: Record<DiffStatus, { className: string; sign: string; label: string }> = {
+const DIFF_STYLES: Record<
+	DiffStatus,
+	{ className: string; sign: string; label: string }
+> = {
 	kept: { className: 'border-rule text-ground-fg', sign: '', label: 'kept' },
 	added: {
 		className: 'border-link text-link bg-tint',
@@ -398,7 +411,8 @@ const DIFF_STYLES: Record<DiffStatus, { className: string; sign: string; label: 
 		label: 'moved here',
 	},
 	removed: {
-		className: 'border-rule border-dashed text-ground-muted line-through decoration-1',
+		className:
+			'border-rule border-dashed text-ground-muted line-through decoration-1',
 		sign: '−',
 		label: 'dropped',
 	},
@@ -456,10 +470,7 @@ export function DiffLegend({ className }: { className?: string }) {
 	)
 	return (
 		<div
-			className={cn(
-				'flex flex-wrap items-center gap-x-4 gap-y-2',
-				className,
-			)}
+			className={cn('flex flex-wrap items-center gap-x-4 gap-y-2', className)}
 		>
 			{sample('kept', 'kept')}
 			{sample('added', 'new in round 3')}
@@ -792,10 +803,10 @@ export function SelectionConsole({
 
 				<ConsoleField label={modelLabelText} htmlFor="s-model">
 					<ConsoleSelect
-							id="s-model"
-							name={modelParam}
-							defaultValue={modelId ?? ''}
-						>
+						id="s-model"
+						name={modelParam}
+						defaultValue={modelId ?? ''}
+					>
 						{modelAllLabel ? <option value="">{modelAllLabel}</option> : null}
 						{models.map((m) => (
 							<option key={m.id} value={m.id}>
@@ -932,7 +943,10 @@ export function SheetNotes({
 	return (
 		<section
 			aria-label="Your notes on this sheet"
-			className={cn('border-link flex flex-col gap-4 border-l-2 pl-4', className)}
+			className={cn(
+				'border-link flex flex-col gap-4 border-l-2 pl-4',
+				className,
+			)}
 		>
 			<Data className="text-link tracking-[0.2em]">
 				Your notes on this sheet
@@ -955,15 +969,23 @@ export function SheetNotes({
 /* --------------------------------------------------------------------------
    Text marks.
 
-   Four of the museum's notes on the texts are about words a reader can point
-   at: hedges („wohl“), titles in quotation marks, named places, and technique.
+   Most of the museum's notes on the texts are about words a reader can point
+   at: hedges („wohl“), titles in quotation marks, named places, technique —
+   and since round 4 the conditional it now asks for („dürfte“, „lässt sich …
+   lesen“) and the derogatory words it bans („Missgeburt“).
    Marking them in the text itself lets a curator see a rule followed or broken
    while reading for tone, rather than trusting a count in a table. The
    patterns come from the research repo's rule checks via the manifest, so a
    word marked here is a word counted there.
    -------------------------------------------------------------------------- */
 
-export type MarkKind = 'hedge' | 'quote' | 'place' | 'technique'
+export type MarkKind =
+	| 'hedge'
+	| 'quote'
+	| 'place'
+	| 'technique'
+	| 'conditional'
+	| 'derogatory'
 
 const MARK_STYLES: Record<MarkKind, { className: string; title: string }> = {
 	quote: {
@@ -971,39 +993,75 @@ const MARK_STYLES: Record<MarkKind, { className: string; title: string }> = {
 		title: 'A title or name in quotation marks',
 	},
 	place: {
-		className: 'underline decoration-link decoration-dotted decoration-2 underline-offset-4',
+		className:
+			'underline decoration-link decoration-dotted decoration-2 underline-offset-4',
 		title: 'A named place from the keywords',
 	},
 	hedge: {
-		className: 'underline decoration-stamp-fg decoration-wavy underline-offset-4',
+		className:
+			'underline decoration-stamp-fg decoration-wavy underline-offset-4',
 		title: 'A hedge',
 	},
 	technique: {
 		className: 'text-stamp-fg underline decoration-stamp-fg underline-offset-4',
 		title: 'A word the technique check matches',
 	},
+	conditional: {
+		className:
+			'underline decoration-link decoration-dashed decoration-1 underline-offset-4',
+		title:
+			'The conditional or a reading marker: an identification or association the sheet does not prove',
+	},
+	derogatory: {
+		className:
+			'text-stamp-fg font-bold underline decoration-stamp-fg decoration-double underline-offset-4',
+		title:
+			'A word the museum has banned: derogatory for a body, a person or a people',
+	},
 }
 
-export type MarkPatterns = { hedge: string; technique: string }
+export type MarkPatterns = {
+	hedge: string
+	technique: string
+	conditional?: string
+	derogatory?: string
+}
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** Character ranges to mark, earliest first, overlaps resolved by priority. */
-function markRanges(text: string, patterns: MarkPatterns, places: Array<string>) {
+function markRanges(
+	text: string,
+	patterns: MarkPatterns,
+	places: Array<string>,
+) {
 	const found: Array<{ start: number; end: number; kind: MarkKind }> = []
 	const collect = (regex: RegExp, kind: MarkKind) => {
 		for (const match of text.matchAll(regex)) {
 			if (match.index === undefined || !match[0]) continue
-			found.push({ start: match.index, end: match.index + match[0].length, kind })
+			found.push({
+				start: match.index,
+				end: match.index + match[0].length,
+				kind,
+			})
 		}
 	}
 	// Priority is the order of collection: a place inside a quoted title belongs
 	// to the title, and a hedge cannot be a place.
 	collect(/„[^“]+“|“[^”]+”/g, 'quote')
 	for (const place of places) {
-		collect(new RegExp(`(?<![\\p{L}])${escapeRegex(place)}(?![\\p{L}])`, 'gu'), 'place')
+		collect(
+			new RegExp(`(?<![\\p{L}])${escapeRegex(place)}(?![\\p{L}])`, 'gu'),
+			'place',
+		)
+	}
+	if (patterns.derogatory) {
+		collect(new RegExp(patterns.derogatory, 'gi'), 'derogatory')
 	}
 	collect(new RegExp(patterns.hedge, 'gi'), 'hedge')
+	if (patterns.conditional) {
+		collect(new RegExp(patterns.conditional, 'gi'), 'conditional')
+	}
 	collect(new RegExp(patterns.technique, 'gi'), 'technique')
 
 	const taken: typeof found = []
@@ -1054,8 +1112,11 @@ export function countMarks(
 		quote: 0,
 		place: 0,
 		technique: 0,
+		conditional: 0,
+		derogatory: 0,
 	}
-	for (const range of markRanges(text, patterns, places)) counts[range.kind] += 1
+	for (const range of markRanges(text, patterns, places))
+		counts[range.kind] += 1
 	return counts
 }
 
@@ -1065,6 +1126,8 @@ export function MarkLegend({ className }: { className?: string }) {
 		['quote', '„Apokalypse“', 'title in quotation marks'],
 		['place', 'Frankfurt am Main', 'named place'],
 		['technique', 'Radierung', 'technique'],
+		['conditional', 'dürfte', 'conditional or reading'],
+		['derogatory', 'Missgeburt', 'banned word'],
 	]
 	return (
 		<div
@@ -1080,5 +1143,60 @@ export function MarkLegend({ className }: { className?: string }) {
 				</span>
 			))}
 		</div>
+	)
+}
+
+/**
+ * What a round-4 text rests on: each place, saint and reading it names, with
+ * the support the model gave for it. Folded by default, with the count of
+ * uncertain entries on the fold, because that is the number a curator checking
+ * the text wants first.
+ */
+export function EvidenceList({
+	evidence,
+	className,
+}: {
+	evidence: Array<Evidence>
+	className?: string
+}) {
+	if (!evidence.length) {
+		return (
+			<p className={cn('font-body text-prose-sm text-ground-muted', className)}>
+				No evidence listed: the text names no place, saint or reading that needs
+				it.
+			</p>
+		)
+	}
+	const uncertain = evidence.filter((e) => !e.certain).length
+	return (
+		<details className={cn('border-rule group border-t pt-2', className)}>
+			<summary className="font-data text-data-sm hover:text-link cursor-pointer list-none tracking-[0.12em] uppercase select-none">
+				<span className="mr-2 inline-block group-open:hidden" aria-hidden>
+					+
+				</span>
+				<span className="mr-2 hidden group-open:inline-block" aria-hidden>
+					−
+				</span>
+				Evidence · {evidence.length}
+				{uncertain ? (
+					<span className="text-stamp-fg ml-2 normal-case">
+						{uncertain} uncertain
+					</span>
+				) : null}
+			</summary>
+			<ul className="mt-2 flex flex-col gap-2" lang="de">
+				{evidence.map((e, i) => (
+					<li key={`${e.claim}-${i}`} className="font-body text-prose-sm">
+						<span className={e.certain ? 'text-ground-fg' : 'text-stamp-fg'}>
+							{e.claim}
+						</span>
+						{e.certain ? null : (
+							<Data className="text-stamp-fg ml-2 normal-case">uncertain</Data>
+						)}
+						<span className="text-ground-muted block">{e.basis}</span>
+					</li>
+				))}
+			</ul>
+		</details>
 	)
 }

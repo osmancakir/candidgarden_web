@@ -27,7 +27,7 @@ import {
 } from './schema.ts'
 
 /**
- * Server-side access to the experiment's three rounds.
+ * Server-side access to the experiment's rounds.
  *
  * The compacted experiment is a few MB of JSON. It is imported here, in a
  * `.server` module, so it stays in the worker and never reaches a browser —
@@ -63,8 +63,11 @@ const worksById = new Map(works.map((w) => [w.id, w]))
 export const rounds = manifest.rounds
 export const lines = manifest.lines
 export const round3 = manifest.round3
+export const round4 = manifest.round4
 export const revision = manifest.revision
 export const currentRound = rounds.at(-1)!
+/** The round before the current one: what the keyword diff compares against. */
+export const previousRound = rounds.at(-2)!
 
 export function roundInfo(id: RoundId) {
 	return rounds.find((r) => r.id === id)!

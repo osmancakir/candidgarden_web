@@ -12,6 +12,7 @@ import {
 import { cn } from '#app/utils/misc.tsx'
 import {
 	countMarks,
+	EvidenceList,
 	MarkedText,
 	MarkLegend,
 	markForRound,
@@ -38,6 +39,7 @@ import {
 	modelInfo,
 	notesForWork,
 	pagerFor,
+	previousRound,
 	promptFor,
 	resolveSelection,
 	round3,
@@ -67,11 +69,14 @@ export const handle: SEOHandle = {
 /**
  * Task 2: the bilingual visitor texts.
  *
- * A sheet now has up to nine texts per language and length worth reading: two
- * models, three ways of writing in round 3, and each model's text from the two
+ * A sheet now has a dozen texts per language and length worth reading: two
+ * models, four ways of writing in round 4, and each model's text from the three
  * earlier rounds. Shown all at once they are unreadable, so the sheet view is
- * one grid with a fixed shape — a row per model, three columns — and the reader
- * chooses what the columns are: the three ways of writing, or the three rounds.
+ * one grid with a fixed shape — a row per model, four columns — and the reader
+ * chooses what the columns are: the four ways of writing, or the four rounds.
+ *
+ * Round 4 texts carry an evidence list, the model's own account of what each
+ * place, saint and reading rests on. It sits under the text, folded.
  * Language and length pick which of the four texts fills the cells. All of it
  * is in the URL, so any comparison can be sent as a link.
  *
@@ -101,7 +106,7 @@ const parseLength = (value: string | null): Length =>
 const parseView = (value: string | null): View =>
 	value === 'rounds' ? 'rounds' : 'approaches'
 
-const ROUND_ORDER: Array<RoundId> = ['pilot', 'revision', 'round3']
+const ROUND_ORDER: Array<RoundId> = ['pilot', 'revision', 'round3', 'round4']
 
 type Cell = {
 	key: string
@@ -124,7 +129,9 @@ function gridFor(workId: string, view: View) {
 						subheading:
 							approach.id === 'synthesis'
 								? 'Rewritten from both models’ direct texts'
-								: '',
+								: approach.id === 'synthesisFromKeywords'
+									? 'Rewritten from both models’ keyword texts'
+									: '',
 						mark: null,
 						text: textFor(workId, current.key, approach.id),
 					}))
@@ -149,31 +156,29 @@ function gridFor(workId: string, view: View) {
 	})
 }
 
-/** The rule counts for the medium: round 2, then round 3's three ways. */
+/**
+ * The rule counts for the medium: the previous round's ways of writing, then
+ * the current round's. Every run is measured the same way, round-4 checks
+ * included, so the derogatory words fall where they fell.
+ */
 function measureRows(medium: MediumId) {
 	const measures = round3.textMeasures[medium]
-	return lines.flatMap((line) => {
-		const before = runInfo(line.id, 'revision')!
-		const after = runInfo(line.id, currentRound.id)!
-		return [
-			{
-				key: `${line.id}-revision`,
-				line: line.id,
-				model: before.model.label,
-				mark: 'revised' as const,
-				approach: 'Direct',
-				m: measures[before.key]?.direct ?? null,
-			},
-			...APPROACHES.map((approach) => ({
-				key: `${line.id}-${approach.id}`,
-				line: line.id,
-				model: after.model.label,
-				mark: 'round3' as const,
-				approach: approach.short,
-				m: measures[after.key]?.[approach.id] ?? null,
-			})),
-		]
-	})
+	return lines.flatMap((line) =>
+		[previousRound, currentRound].flatMap((roundDef) => {
+			const run = runInfo(line.id, roundDef.id)
+			if (!run) return []
+			return APPROACHES.filter((a) => roundDef.approaches.includes(a.id)).map(
+				(approach) => ({
+					key: `${line.id}-${roundDef.id}-${approach.id}`,
+					line: line.id,
+					model: run.model.label,
+					mark: markForRound(roundDef.id),
+					approach: approach.short,
+					m: measures[run.key]?.[approach.id] ?? null,
+				}),
+			)
+		}),
+	)
 }
 
 export async function loader({ request }: Route.LoaderArgs) {
@@ -189,6 +194,8 @@ export async function loader({ request }: Route.LoaderArgs) {
 	const run = currentRun(line)
 
 	return {
+		roundLabel: currentRound.label,
+		markNow: markForRound(currentRound.id),
 		medium,
 		line,
 		approach,
@@ -200,6 +207,14 @@ export async function loader({ request }: Route.LoaderArgs) {
 			hedge:
 				language === 'german' ? manifest.marks.hedgeDe : manifest.marks.hedgeEn,
 			technique: manifest.marks.technique,
+			conditional:
+				language === 'german'
+					? manifest.marks.conditionalDe
+					: manifest.marks.conditionalEn,
+			derogatory:
+				language === 'german'
+					? manifest.marks.derogatoryDe
+					: manifest.marks.derogatoryEn,
 		} satisfies MarkPatterns,
 		lineOptions: lines.map((l) => {
 			const model = modelInfo(lineModel(l.id, currentRound.id)!)!
@@ -215,7 +230,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 			title: w.title,
 		})),
 		work,
-		/** Browse mode: every sheet with one model's round-3 short text. */
+		/** Browse mode: every sheet with one model's current short text. */
 		rows: work
 			? null
 			: sheets.map((w) => ({
@@ -249,6 +264,7 @@ export default function StadelDescriptions({
 	const hrefWith = useHrefWith()
 	const selected = lineOptions.find((l) => l.id === line)
 	const approachLabel = APPROACHES.find((a) => a.id === approach)!.short
+	const roundLabel = loaderData.roundLabel
 
 	return (
 		<>
@@ -259,14 +275,16 @@ export default function StadelDescriptions({
 							Task 2 · Visitor descriptions
 						</Data>
 						<Display as="h1" size="chapter" className="measure-wide">
-							Three ways of writing, three rounds
+							Four ways of writing, four rounds
 						</Display>
 						<p className="font-body text-prose-lg measure mt-6">
-							Round 3 wrote every text three ways: directly from the image and
-							the record, as before; with the model’s own keywords in hand; and
-							as a synthesis of both models’ direct texts. Open a sheet to read
-							the three side by side, or switch the columns to the pilot, round
-							2 and round 3, to see how one model’s text changed.
+							Round 4 wrote every text four ways: directly from the image and
+							the record; with the model’s own keywords in hand; as a synthesis
+							of both models’ direct texts; and, new, as a synthesis of both
+							models’ keyword texts. Each text now comes with its evidence: what
+							every place, saint and reading it names rests on. Open a sheet to
+							read the four side by side, or switch the columns to the four
+							rounds to see how one model’s text changed.
 						</p>
 					</div>
 					<div className="flex flex-col justify-end gap-3 lg:col-span-4">
@@ -286,13 +304,16 @@ export default function StadelDescriptions({
 
 			<div className="container flex flex-col gap-8 pb-16">
 				<RevisionNotice
+					kind={loaderData.markNow}
 					caption={`the text rules of your notes, counted on the ${mediumGerman(medium)} sample`}
 				>
 					<p>
 						German long texts within 550 characters, in the 551–650 a rich sheet
-						may now take, and over; the hedges in each language; texts with a
-						title in quotation marks; and how many of the named places in the
-						model’s own keywords the German text names. Technique stays at zero
+						may take, and over; the hedges in each language; texts with a title
+						in quotation marks; how many of the named places in the model’s own
+						keywords the German text names; and, for your notes on round 3, the
+						banned words, the conditional forms in the German, and the evidence
+						entries with how many are marked uncertain. Technique stays at zero
 						throughout.
 					</p>
 					<MeasureTable rows={loaderData.measures} />
@@ -303,7 +324,7 @@ export default function StadelDescriptions({
 						<PromptDisclosure
 							key={a.id}
 							prompt={loaderData.prompts[a.id]}
-							label={`${a.label}: the round-3 prompt for ${mediumGerman(medium)}`}
+							label={`${a.label}: the ${roundLabel.toLowerCase()} prompt for ${mediumGerman(medium)}`}
 						/>
 					))}
 				</div>
@@ -380,6 +401,9 @@ function MeasureTable({ rows }: { rows: LoaderData['measures'] }) {
 		'Hedges EN',
 		'„Titles“',
 		'Places named',
+		'Banned words',
+		'Conditional DE',
+		'Evidence (uncertain)',
 	]
 	return (
 		<div className="overflow-x-auto">
@@ -438,14 +462,30 @@ function MeasureTable({ rows }: { rows: LoaderData['measures'] }) {
 									<td className="py-2 pr-4 text-right tabular-nums">
 										{row.m.quoted} / {row.m.texts}
 									</td>
-									<td className="py-2 text-right tabular-nums">
+									<td className="py-2 pr-4 text-right tabular-nums">
 										{row.m.placesTotal
 											? `${row.m.placesNamed} / ${row.m.placesTotal}`
 											: '—'}
 									</td>
+									<td
+										className={cn(
+											'py-2 pr-4 text-right tabular-nums',
+											row.m.derogatory ? 'text-stamp-fg' : undefined,
+										)}
+									>
+										{row.m.derogatory ?? '—'}
+									</td>
+									<td className="py-2 pr-4 text-right tabular-nums">
+										{row.m.conditionalDe ?? '—'}
+									</td>
+									<td className="py-2 text-right tabular-nums">
+										{row.m.evidence == null
+											? '—'
+											: `${row.m.evidence} (${row.m.uncertain})`}
+									</td>
 								</>
 							) : (
-								<td colSpan={6} className="text-ground-muted py-2">
+								<td colSpan={9} className="text-ground-muted py-2">
 									—
 								</td>
 							)}
@@ -573,13 +613,14 @@ function SheetView({
 						options={[
 							{
 								id: 'approaches',
-								label: 'Three ways of writing',
-								title: 'Round 3: direct, from the keywords, synthesis',
+								label: 'Four ways of writing',
+								title:
+									'Round 4: direct, from the keywords, synthesis, synthesis of the keyword texts',
 							},
 							{
 								id: 'rounds',
-								label: 'Three rounds',
-								title: 'The direct text: pilot, round 2, round 3',
+								label: 'Four rounds',
+								title: 'The direct text: pilot, round 2, round 3, round 4',
 							},
 						]}
 						hrefFor={(id) =>
@@ -625,7 +666,7 @@ function SheetView({
 								{row.provider}
 							</Data>
 						</header>
-						<div className="grid gap-x-8 gap-y-10 lg:grid-cols-3">
+						<div className="grid gap-x-8 gap-y-10 md:grid-cols-2 2xl:grid-cols-4">
 							{row.cells.map((cell) => (
 								<TextCell
 									key={cell.key}
@@ -653,9 +694,10 @@ function SheetView({
 				</p>
 			) : (
 				<p className="font-body text-prose-sm text-ground-muted measure">
-					Each column is the direct text, the only way all three rounds wrote.
+					Each column is the direct text, the only way all four rounds wrote.
 					The pilot still names technique and runs long; round 2 brought both
-					into line, and round 3 answers your notes on that.
+					into line; round 3 answered your notes on that, and round 4 your notes
+					on round 3.
 				</p>
 			)}
 		</div>
@@ -733,6 +775,15 @@ function TextCell({
 								{counts.technique} technique?
 							</span>
 						) : null}
+						{counts.conditional ? (
+							<span>{counts.conditional} conditional</span>
+						) : null}
+						{counts.derogatory ? (
+							<span className="text-stamp-fg">
+								{counts.derogatory} banned word
+								{counts.derogatory > 1 ? 's' : ''}
+							</span>
+						) : null}
 					</Data>
 				) : null}
 			</header>
@@ -750,6 +801,9 @@ function TextCell({
 					No text in this round.
 				</p>
 			)}
+			{text && cell.text?.evidence ? (
+				<EvidenceList evidence={cell.text.evidence} />
+			) : null}
 		</article>
 	)
 }

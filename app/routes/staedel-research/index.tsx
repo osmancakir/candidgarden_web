@@ -16,9 +16,12 @@ import {
 	currentRound,
 	lines,
 	manifest,
+	modelInfo,
 	pilotScoreboardFor,
 	revision,
 	round3,
+	round4,
+	roundInfo,
 	runInfo,
 	scoreboardFor,
 	usageForMedium,
@@ -41,15 +44,17 @@ export const handle: SEOHandle = {
 }
 
 /**
- * The report. Round 3 leads, because it is what the museum is being asked to
- * read now, and it is laid out in the order of the museum's own notes: each
- * note, what changed in response, the count that shows it, and a link straight
- * to the sheets that show it. Every figure is computed from the run by the prep
- * script, so a claim here can be checked against the sheet it links to.
+ * The report. Round 4 leads, because it is what the museum is being asked to
+ * read now: each of its notes on round 3, what changed, and the line of a real
+ * text that shows it, before and after, with a link to the sheet. Every figure
+ * and every quoted line comes from the run by the prep script, so a claim here
+ * can be checked against the sheet it links to.
  *
- * The pilot and round-2 report sits folded beneath, unchanged in substance: it
- * is the record of how the roster and the rules got here.
+ * The round-3 report follows unchanged, pinned to round 3 rather than to "the
+ * current round", and the pilot and round-2 report sits folded beneath it: the
+ * record of how the roster and the rules got here.
  */
+const ROUND3 = roundInfo('round3')
 
 export const meta: Route.MetaFunction = () => [
 	{ title: 'Städel research · Candid Garden' },
@@ -83,7 +88,7 @@ function measureFor(
 	if (!note.measure) return null
 	const rows = lines.map((line) => {
 		const before = runInfo(line.id, 'revision')!
-		const after = runInfo(line.id, currentRound.id)!
+		const after = runInfo(line.id, ROUND3.id)!
 		const kb = round3.keywordMeasures.all[before.key] as KeywordMeasure
 		const ka = round3.keywordMeasures.all[after.key] as KeywordMeasure
 		const tb = round3.textMeasures.all[before.key]?.direct as TextRuleMeasure
@@ -149,7 +154,7 @@ function spotFor(note: Note) {
 		want: check.want,
 		sheet: check.sheet,
 		runs: check.runs
-			.filter((r) => r.run.startsWith(`${currentRound.id}/`))
+			.filter((r) => r.run.startsWith(`${ROUND3.id}/`))
 			.map((r) => ({
 				model:
 					manifest.models.find((m) => r.run.endsWith(`/${m.id}`))?.label ??
@@ -174,29 +179,78 @@ function hrefForNote(note: Note, workId: string) {
 	return `/staedel-research/descriptions?work=${workId}`
 }
 
-/** Each way of writing, per model: the counts, for the choice. */
+/** Each way of writing round 3 tried, per model: the counts, for the choice. */
 function approachRows() {
 	return lines.flatMap((line) => {
-		const run = runInfo(line.id, currentRound.id)!
-		return APPROACHES.map((approach) => {
-			const m = round3.textMeasures.all[run.key]?.[approach.id] as
-				| TextRuleMeasure
-				| undefined
-			return {
-				key: `${line.id}-${approach.id}`,
-				line: line.id,
-				model: run.model.label,
-				approach: approach.id,
-				label: approach.short,
-				avgLong: m?.avgLong ?? null,
-				rich: m?.rich ?? null,
-				hedgesDe: m?.hedgesDe ?? null,
-				quoted: m?.quoted ?? null,
-				places: m ? `${m.placesNamed} / ${m.placesTotal}` : '—',
-				texts: m?.texts ?? 0,
-			}
-		})
+		const run = runInfo(line.id, ROUND3.id)!
+		return APPROACHES.filter((a) => ROUND3.approaches.includes(a.id)).map(
+			(approach) => {
+				const m = round3.textMeasures.all[run.key]?.[approach.id] as
+					| TextRuleMeasure
+					| undefined
+				return {
+					key: `${line.id}-${approach.id}`,
+					line: line.id,
+					model: run.model.label,
+					approach: approach.id,
+					label: approach.short,
+					avgLong: m?.avgLong ?? null,
+					rich: m?.rich ?? null,
+					hedgesDe: m?.hedgesDe ?? null,
+					quoted: m?.quoted ?? null,
+					places: m ? `${m.placesNamed} / ${m.placesTotal}` : '—',
+					texts: m?.texts ?? 0,
+				}
+			},
+		)
 	})
+}
+
+/** Round 4's four ways of writing, per model, with its own checks and cost. */
+function round4Rows() {
+	return lines.flatMap((line) => {
+		const run = runInfo(line.id, currentRound.id)!
+		const projection = round4.cost.projection.find((p) => p.run === run.key)
+		return APPROACHES.filter((a) => currentRound.approaches.includes(a.id)).map(
+			(approach) => {
+				const m = round3.textMeasures.all[run.key]?.[approach.id] as
+					| TextRuleMeasure
+					| undefined
+				return {
+					key: `${line.id}-${approach.id}`,
+					line: line.id,
+					model: run.model.label,
+					approach: approach.id,
+					label: approach.short,
+					avgLong: m?.avgLong ?? null,
+					derogatory: m?.derogatory ?? null,
+					conditionalDe: m?.conditionalDe ?? null,
+					evidence: m?.evidence ?? null,
+					uncertain: m?.uncertain ?? null,
+					places: m ? `${m.placesNamed} / ${m.placesTotal}` : '—',
+					full: projection?.full[approach.id] ?? null,
+					texts: m?.texts ?? 0,
+				}
+			},
+		)
+	})
+}
+
+/** The derogatory words round 3 wrote, against round 4: the note's count. */
+function bannedWordCounts() {
+	const total = (roundId: 'round3' | 'round4') =>
+		lines.reduce((n, line) => {
+			const run = runInfo(line.id, roundId)!
+			const byApproach = round3.textMeasures.all[run.key] ?? {}
+			return (
+				n +
+				Object.values(byApproach).reduce(
+					(k, m) => k + ((m as TextRuleMeasure | null)?.derogatory ?? 0),
+					0,
+				)
+			)
+		}, 0)
+	return { before: total('round3'), after: total('round4') }
 }
 
 export async function loader() {
@@ -211,7 +265,28 @@ export async function loader() {
 	}))
 	const runs = lines.map((line) => ({
 		before: runInfo(line.id, 'revision')!.model,
+		after: runInfo(line.id, ROUND3.id)!.model,
+	}))
+	const runs4 = lines.map((line) => ({
+		before: runInfo(line.id, ROUND3.id)!.model,
 		after: runInfo(line.id, currentRound.id)!.model,
+	}))
+	const notes4 = round4.notes.map((note) => ({
+		...note,
+		quotes: note.quotes.map((q) => ({
+			...q,
+			before: {
+				...q.before,
+				label: modelInfo(q.before.model)?.label ?? q.before.model,
+			},
+			after: {
+				...q.after,
+				label: modelInfo(q.after.model)?.label ?? q.after.model,
+			},
+			href: `/staedel-research/descriptions?work=${q.sheet}&line=${
+				modelInfo(q.after.model)?.line ?? 'anthropic'
+			}${q.approach === 'direct' ? '' : `&approach=${q.approach}`}`,
+		})),
 	}))
 	/** Keyword values per model, round 2 → round 3: what the rules cost. */
 	const valueTotals = lines.map((line) => {
@@ -220,13 +295,21 @@ export async function loader() {
 				.values
 		return {
 			before: measure(runInfo(line.id, 'revision')!.key),
-			after: measure(runInfo(line.id, currentRound.id)!.key),
+			after: measure(runInfo(line.id, ROUND3.id)!.key),
 		}
 	})
 	return {
 		manifest,
 		revision,
 		round: currentRound,
+		round4: {
+			date: round4.date,
+			sample: round4.cost.sample,
+			runs: runs4,
+			notes: notes4,
+			approaches: round4Rows(),
+			banned: bannedWordCounts(),
+		},
 		runs,
 		valueTotals,
 		notes,
@@ -277,24 +360,24 @@ function Section({
 }
 
 export default function StadelOverview({ loaderData }: Route.ComponentProps) {
-	const { manifest: run, notes, runs } = loaderData
+	const { manifest: run, notes, runs, round4: r4 } = loaderData
 	const keywordNotes = notes.filter((n) => n.area === 'keywords')
 	const textNotes = notes.filter((n) => n.area === 'texts')
 
 	return (
 		<>
 			<PilotHeader
-				kind="Round 3 · 5 October 2026"
-				title="Your notes, taken one by one"
+				kind="Round 4 · 18 November 2026"
+				title="Every place and saint on evidence"
 				lead={
 					<>
-						Every note from your reply on round 2 went into the prompts, and the
-						{` ${run.sample.works}`}-sheet sample was run again with each
-						provider’s newer model:{' '}
-						{runs.map((r) => r.after.label).join(' and ')}, replacing{' '}
-						{runs.map((r) => r.before.label).join(' and ')}. Below, each note
-						sits beside what changed, the count that shows it, and the sheets
-						where you can check it yourself.
+						Your three notes on round 3 went into the prompts, and the
+						{` ${run.sample.works}`}-sheet sample was run again with{' '}
+						{r4.runs.map((r) => r.after.label).join(' and ')}, in all three ways
+						of writing and a fourth: one text synthesised from both models’
+						keyword texts. Below, each note sits beside what changed and the
+						line of a real text that shows it, round 3 against round 4, with a
+						link to the sheet.
 					</>
 				}
 				aside={
@@ -307,6 +390,93 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 			/>
 
 			<div className="container flex flex-col gap-14 py-12 md:py-16">
+				<RevisionNotice kind="round4" caption="where to look">
+					<p>
+						<strong>Texts:</strong> on the{' '}
+						<Link to="/staedel-research/descriptions">descriptions page</Link> a
+						sheet shows both models’ texts in four columns: the four ways of
+						writing, or the four rounds. Under every round-4 text is its{' '}
+						<strong>evidence</strong>: each place, saint and reading the text
+						names, what it rests on, and whether the model was certain. In the
+						text, the conditional is marked with a dashed line, and a banned
+						word would be marked in red.
+					</p>
+					<p>
+						<strong>Keywords:</strong> the{' '}
+						<Link to="/staedel-research/tags">keywords page</Link> now sets
+						round 4 against round 3. These are the keywords the keyword texts
+						were written from.
+					</p>
+					<p className="text-ground-muted">
+						The counts use word lists and patterns, so they show a rule moving
+						rather than prove it. The evidence lists are the model’s own account
+						and need checking like the text, but checking a list is faster than
+						rereading every text.
+					</p>
+				</RevisionNotice>
+
+				<Section n={1} heading="Your notes on round 3">
+					<Round4NoteList notes={r4.notes} />
+					<p className="font-body text-prose measure">
+						Derogatory words across every text of both models, all ways of
+						writing: {r4.banned.before} in round 3, {r4.banned.after} in round
+						4.
+					</p>
+				</Section>
+
+				<Section n={2} heading="Four ways of writing">
+					<p className="font-body text-prose measure">
+						Your favourite in round 3 was Claude’s text written from the
+						keywords. Round 4 keeps all three ways of writing and adds the one
+						you suggested, a synthesis of both models’ keyword texts. The last
+						column is what a run over the whole collection would cost per model,
+						keywords included, at list price.
+					</p>
+					<Round4Table rows={r4.approaches} />
+					<p className="font-body text-prose-sm text-ground-muted measure">
+						The round-4 sample, all four ways and the keywords, cost $
+						{r4.sample.toFixed(2)}.
+					</p>
+				</Section>
+
+				<Section n={3} heading="The evidence beside each text">
+					<div className="prose-editorial measure">
+						<p>
+							Every round-4 text names its own evidence. For „Der Astrologe“
+							that reads: the figure is an astrologer by the title and the disc
+							with sun, moon and stars; the city in the background is not named,
+							because it has domes and towers but no landmark. A reading the
+							sheet does not prove, such as the skull as a reminder of death, is
+							listed as uncertain, and the text writes it as a reading.
+						</p>
+						<p>
+							The list is not published and is not part of the text. It is meant
+							to make checking faster: a curator can go down the uncertain
+							entries first, and see from the basis whether a place or a saint
+							was named on the title, an inscription, a landmark or an
+							attribute.
+						</p>
+					</div>
+				</Section>
+
+				<div className="border-rule-strong flex flex-col gap-3 border-t pt-10">
+					<div className="flex flex-wrap items-baseline gap-3">
+						<RevisionMark kind="round3" />
+						<Data className="text-ground-muted normal-case">
+							as reported on 5 October
+						</Data>
+					</div>
+					<Display as="h2" size="title">
+						Round 3: your notes on round 2
+					</Display>
+					<p className="font-body text-prose measure">
+						Every note from your reply on round 2 went into the prompts, and the
+						sample was run again with{' '}
+						{runs.map((r) => r.after.label).join(' and ')}, replacing{' '}
+						{runs.map((r) => r.before.label).join(' and ')}.
+					</p>
+				</div>
+
 				<RevisionNotice caption="where to look">
 					<p>
 						<strong>Keywords:</strong> open any sheet on the{' '}
@@ -329,7 +499,7 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 					</p>
 				</RevisionNotice>
 
-				<Section n={1} heading="Your notes on the keywords">
+				<Section n={4} heading="Your notes on the keywords">
 					<NoteList notes={keywordNotes} />
 					<p className="font-body text-prose measure">
 						One consequence to weigh: the stricter rules make the records
@@ -350,11 +520,11 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 					</p>
 				</Section>
 
-				<Section n={2} heading="Your notes on the texts">
+				<Section n={5} heading="Your notes on the texts">
 					<NoteList notes={textNotes} />
 				</Section>
 
-				<Section n={3} heading="Three ways of writing the text">
+				<Section n={6} heading="Three ways of writing the text">
 					<p className="font-body text-prose measure">
 						You asked whether the texts could be synthesised from the different
 						models, and whether the keywords should be their basis. Round 3
@@ -403,7 +573,7 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 					</div>
 				</Section>
 
-				<Section n={4} heading="4060 Z, 805 Z and 5950 D">
+				<Section n={7} heading="4060 Z, 805 Z and 5950 D">
 					<div className="prose-editorial measure">
 						<p>
 							You found the pilot texts on these three better than round 2’s,
@@ -463,13 +633,13 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 								to: '/staedel-research/tags',
 								title: 'Keywords',
 								blurb:
-									'Round 3 against round 2, value by value, or against your own record. Every flagged value marked.',
+									'Round 4 against round 3, value by value, or against your own record. Every flagged value marked.',
 							},
 							{
 								to: '/staedel-research/descriptions',
 								title: 'Descriptions',
 								blurb:
-									'Three ways of writing, or three rounds, side by side for both models, German and English.',
+									'Four ways of writing, or four rounds, side by side for both models, German and English, each round-4 text with its evidence.',
 							},
 							{
 								to: '/staedel-research/evaluation',
@@ -497,6 +667,167 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 				</section>
 			</div>
 		</>
+	)
+}
+
+/**
+ * Round 4's notes: what you wrote, what changed, and for each sheet the line
+ * that shows it — round 3's sentence, then round 4's — quoted from the texts.
+ */
+function Round4NoteList({ notes }: { notes: LoaderData['round4']['notes'] }) {
+	return (
+		<ol className="border-rule-strong flex flex-col border-t">
+			{notes.map((note) => (
+				<li
+					key={note.id}
+					className="border-rule grid gap-x-8 gap-y-4 border-b py-6 lg:grid-cols-12"
+				>
+					<div className="flex flex-col gap-1 lg:col-span-4">
+						<Data className="text-ground-muted">You wrote</Data>
+						<p className="font-body text-prose italic">{note.said}</p>
+						<Data className="text-ground-muted mt-3">Round 4</Data>
+						<p className="font-body text-prose-sm">{note.changed}</p>
+					</div>
+					<div className="flex flex-col gap-5 lg:col-span-8">
+						{note.quotes.map((q) => (
+							<div
+								key={`${q.sheet}-${q.approach}-${q.after.model}`}
+								className="flex flex-col gap-2"
+								lang="de"
+							>
+								<div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+									<Data className="tracking-[0.12em]">
+										{q.objectNumber} ·{' '}
+										{APPROACHES.find((a) => a.id === q.approach)?.short}
+									</Data>
+									<Link
+										to={q.href}
+										className="font-data text-data-sm border-link text-link hover:bg-link hover:text-ground border px-2 py-1 tracking-[0.08em] no-underline transition-colors"
+									>
+										Open the sheet →
+									</Link>
+								</div>
+								<p className="font-body text-prose-sm text-ground-muted">
+									<RevisionMark kind="round3" className="mr-2" />
+									{q.before.label}:{' '}
+									{q.before.text ? (
+										<span className="italic">„{q.before.text}“</span>
+									) : (
+										<span className="italic">no matching sentence</span>
+									)}
+								</p>
+								<p className="font-body text-prose-sm">
+									<RevisionMark kind="round4" className="mr-2" />
+									{q.after.label}:{' '}
+									{q.after.text ? (
+										<span>„{q.after.text}“</span>
+									) : (
+										<span className="text-ground-muted italic">
+											no matching sentence
+										</span>
+									)}
+								</p>
+							</div>
+						))}
+					</div>
+				</li>
+			))}
+		</ol>
+	)
+}
+
+function Round4Table({ rows }: { rows: LoaderData['round4']['approaches'] }) {
+	const head = [
+		'Model',
+		'Written',
+		'Ø DE long',
+		'Banned words',
+		'Conditional DE',
+		'Evidence (uncertain)',
+		'Places named',
+		'Full run',
+	]
+	return (
+		<div className="overflow-x-auto">
+			<table className="min-w-full">
+				<caption className="mb-3 text-left">
+					<Data className="text-ground-muted normal-case">
+						Round 4, both media, {rows[0]?.texts ?? 40} sheets per row
+					</Data>
+				</caption>
+				<thead>
+					<tr className="border-rule-strong border-b">
+						{head.map((h, i) => (
+							<th
+								key={h}
+								scope="col"
+								className={cn(
+									'font-data text-data-sm text-ground-muted py-2 pr-4 tracking-[0.08em] whitespace-nowrap uppercase',
+									i < 2 ? 'text-left' : 'text-right',
+								)}
+							>
+								{h}
+							</th>
+						))}
+					</tr>
+				</thead>
+				<tbody className="font-data text-data">
+					{rows.map((row, i) => (
+						<tr
+							key={row.key}
+							className={cn(
+								'border-rule border-b',
+								i > 0 &&
+									rows[i - 1]!.line !== row.line &&
+									'border-t-rule-strong border-t',
+							)}
+						>
+							<th
+								scope="row"
+								className="font-body text-prose-sm py-2 pr-4 text-left font-normal whitespace-nowrap"
+							>
+								{row.model}
+							</th>
+							<td className="py-2 pr-4 whitespace-nowrap">
+								<Link
+									to={`/staedel-research/descriptions?line=${row.line}&approach=${row.approach}`}
+									className="hover:text-link no-underline hover:underline"
+								>
+									{row.label}
+								</Link>
+							</td>
+							<td className="py-2 pr-4 text-right tabular-nums">
+								{row.avgLong ?? '—'}
+							</td>
+							<td
+								className={cn(
+									'py-2 pr-4 text-right tabular-nums',
+									row.derogatory ? 'text-stamp-fg' : undefined,
+								)}
+							>
+								{row.derogatory ?? '—'}
+							</td>
+							<td className="py-2 pr-4 text-right tabular-nums">
+								{row.conditionalDe ?? '—'}
+							</td>
+							<td className="py-2 pr-4 text-right tabular-nums">
+								{row.evidence == null
+									? '—'
+									: `${row.evidence} (${row.uncertain})`}
+							</td>
+							<td className="py-2 pr-4 text-right tabular-nums">
+								{row.places}
+							</td>
+							<td className="py-2 text-right tabular-nums">
+								{row.full == null
+									? '—'
+									: `$${row.full.toLocaleString('en-US')}`}
+							</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
 	)
 }
 

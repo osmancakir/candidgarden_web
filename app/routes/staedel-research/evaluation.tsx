@@ -163,7 +163,10 @@ function JudgeCheckTable({
 				<tbody>
 					{rows.map((row) => (
 						<tr key={row.id} className="border-rule border-b">
-							<th scope="row" className="font-body text-prose py-2 pr-4 text-left font-normal">
+							<th
+								scope="row"
+								className="font-body text-prose py-2 pr-4 text-left font-normal"
+							>
 								{models.find((m) => m.id === row.id)?.label ?? row.id}
 							</th>
 							<td className="font-data text-data text-ground-muted py-2 pr-4 text-right tabular-nums">
@@ -340,29 +343,26 @@ export default function StadelEvaluation({ loaderData }: Route.ComponentProps) {
 			</section>
 
 			<div className="container flex flex-col gap-8 py-10 md:py-14">
-				<RevisionNotice
-					kind="round3"
-					caption="not scored, and why"
-				>
+				<RevisionNotice kind="round4" caption="not scored, and why">
 					<p>
-						<strong>Round 3 has no scores, on purpose.</strong> Everything on this
-						page judges the round-2 keywords of GPT-5.6 Sol and Claude Opus 5. The
-						judge’s rubric rewards comprehensive output, and your notes asked for
-						the opposite: fewer, stricter values — no open compounds, no unnamed
-						roles as persons, no kinds of place as geography. Scored on that rubric,
-						round 3 would lose points for following your rules, so a score would
-						mislead rather than inform. Round 3 is measured against your rules
-						instead, on the{' '}
+						<strong>Rounds 3 and 4 have no scores, on purpose.</strong>{' '}
+						Everything on this page judges the round-2 keywords of GPT-5.6 Sol
+						and Claude Opus 5. The judge’s rubric rewards comprehensive output,
+						and your notes asked for the opposite: fewer, stricter values — no
+						open compounds, no unnamed roles as persons, no kinds of place as
+						geography. Scored on that rubric, the later rounds would lose points
+						for following your rules, so a score would mislead rather than
+						inform. They are measured against your rules instead, on the{' '}
 						<Link to="/staedel-research/tags">keywords</Link> and{' '}
 						<Link to="/staedel-research/descriptions">descriptions</Link> pages.
 					</p>
 				</RevisionNotice>
 				<RevisionNotice kind="revised" caption="the neutral re-score">
 					<p>
-						These scores were new on 25 August. The pilot's judge was itself one of the five
-						contestants; with the roster cut to two, the judge is now Gemini 3.1
-						Pro, which takes no part in the run and is neutral by construction
-						rather than by assurance.
+						These scores were new on 25 August. The pilot's judge was itself one
+						of the five contestants; with the roster cut to two, the judge is
+						now Gemini 3.1 Pro, which takes no part in the run and is neutral by
+						construction rather than by assurance.
 					</p>
 					<p>
 						<strong>
@@ -378,11 +378,11 @@ export default function StadelEvaluation({ loaderData }: Route.ComponentProps) {
 					<JudgeCheckTable rows={judgeCheck} models={models} />
 					<p>
 						Read across a row: the first gap is the judge's calibration, the
-						second is what the keyword revision was worth. Read down, the pilot's
-						ranking does not survive a neutral judge — on identical keywords the
-						order reverses. On the revised keywords the two models are level
-						within the noise of a 20-sheet sample, so we are not presenting an
-						order between them.
+						second is what the keyword revision was worth. Read down, the
+						pilot's ranking does not survive a neutral judge — on identical
+						keywords the order reverses. On the revised keywords the two models
+						are level within the noise of a 20-sheet sample, so we are not
+						presenting an order between them.
 					</p>
 				</RevisionNotice>
 

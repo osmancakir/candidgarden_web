@@ -9,12 +9,15 @@
  * the payload — because a curator picks a *sheet* and wants every answer to it
  * side by side, not a model and twenty sheets.
  *
- * Three rounds are on the pages, and the script reads each from where it lives:
+ * Four rounds are on the pages, and the script reads each from where it lives:
  *
  *   pilot     1 Aug   five models          research repo at PILOT_REF
  *   revision  25 Aug  the two finalists    working tree, the older model files
  *   round3    5 Oct   their successors,    working tree, the newer model files
  *                     three ways of writing the text
+ *   round4    18 Nov  GPT-6.2 Sol and      working tree, output/{dataset}/v4/
+ *                     Claude Opus 5.5,     — round 4 keeps a round-3 model, so
+ *                     four ways of writing   it writes to a folder of its own
  *
  * Usage:
  *   node scripts/stadel-research/prepare-data.mjs [path-to-research-repo]
@@ -59,10 +62,17 @@ const pricing = await importResearch('src/lib/pricing.js')
  */
 const MODELS = [
 	{
+		id: 'openai-gpt-6.2-sol',
+		provider: 'OpenAI',
+		label: 'GPT-6.2 Sol',
+		status: 'finalist',
+		line: 'openai',
+	},
+	{
 		id: 'openai-gpt-6.1-sol',
 		provider: 'OpenAI',
 		label: 'GPT-6.1 Sol',
-		status: 'finalist',
+		status: 'previous',
 		line: 'openai',
 	},
 	{
@@ -117,11 +127,12 @@ const MODELS = [
  */
 const PILOT_REF = 'f117ba4'
 
-/** The ways a text was written. Only round 3 has more than the first. */
+/** The ways a text was written. Round 3 tried three; round 4 adds a fourth. */
 const APPROACHES = [
 	{ id: 'direct', dir: 'descriptions' },
 	{ id: 'fromKeywords', dir: 'descriptions_from_tags' },
 	{ id: 'synthesis', dir: 'descriptions_synthesis' },
+	{ id: 'synthesisFromKeywords', dir: 'descriptions_synthesis_from_tags' },
 ]
 
 const ROUNDS = [
@@ -131,6 +142,7 @@ const ROUNDS = [
 		label: 'Pilot',
 		short: '1 Aug',
 		ref: PILOT_REF,
+		dir: '',
 		models: [
 			'openai-gpt-5.6-sol',
 			'anthropic-claude-opus-5',
@@ -148,6 +160,7 @@ const ROUNDS = [
 		label: 'Round 2',
 		short: '25 Aug',
 		ref: null,
+		dir: '',
 		models: ['openai-gpt-5.6-sol', 'anthropic-claude-opus-5'],
 		approaches: ['direct'],
 	},
@@ -157,8 +170,25 @@ const ROUNDS = [
 		label: 'Round 3',
 		short: '5 Oct',
 		ref: null,
+		dir: '',
 		models: ['openai-gpt-6.1-sol', 'anthropic-claude-opus-5-5'],
 		approaches: ['direct', 'fromKeywords', 'synthesis'],
+	},
+	{
+		id: 'round4',
+		date: '2026-11-18',
+		label: 'Round 4',
+		short: '18 Nov',
+		ref: null,
+		/** Under output/{dataset}/: see the research repo's config.js. */
+		dir: 'v4/',
+		models: ['openai-gpt-6.2-sol', 'anthropic-claude-opus-5-5'],
+		approaches: [
+			'direct',
+			'fromKeywords',
+			'synthesis',
+			'synthesisFromKeywords',
+		],
 	},
 ]
 
@@ -689,6 +719,9 @@ const addCost = (key, task, mediumId, modelId, records) => {
 	}
 }
 
+/** The rounds whose usage is priced: the two the pages report a cost for. */
+const COSTED_ROUNDS = new Set(['round3', 'round4'])
+
 for (const roundDef of ROUNDS) {
 	for (const medium of MEDIA) {
 		for (const modelId of roundDef.models) {
@@ -697,7 +730,7 @@ for (const roundDef of ROUNDS) {
 			const tagRecords =
 				readRunFile(
 					roundDef,
-					`output/${medium.dataset}/tags/${modelId}.json`,
+					`output/${medium.dataset}/${roundDef.dir}tags/${modelId}.json`,
 				) ?? []
 			if (!tagRecords.length) {
 				throw new Error(`no keywords for ${key} on ${medium.dataset}`)
@@ -720,7 +753,7 @@ for (const roundDef of ROUNDS) {
 				const textRecords =
 					readRunFile(
 						roundDef,
-						`output/${medium.dataset}/${approach.dir}/${modelId}.json`,
+						`output/${medium.dataset}/${roundDef.dir}${approach.dir}/${modelId}.json`,
 					) ?? []
 				if (!textRecords.length) {
 					throw new Error(
@@ -747,14 +780,17 @@ for (const roundDef of ROUNDS) {
 							long: record.english?.long ?? '',
 							short: record.english?.short ?? '',
 						},
+						...(Array.isArray(record.evidence)
+							? { evidence: record.evidence }
+							: {}),
 					}
 				}
-				if (roundDef.id === 'round3') {
+				if (COSTED_ROUNDS.has(roundDef.id)) {
 					addCost(key, approach.id, medium.id, modelId, textRecords)
 				}
 			}
 
-			if (roundDef.id === 'round3') {
+			if (COSTED_ROUNDS.has(roundDef.id)) {
 				addCost(key, 'keywords', medium.id, modelId, tagRecords)
 			}
 
@@ -847,6 +883,14 @@ function measureTextRecords(records, keywordRecords) {
 		technique: count((m) => m.technique),
 		placesNamed: sum(measured.map((m) => m.placesNamed)),
 		placesTotal: sum(measured.map((m) => m.placesTotal)),
+		derogatory: sum(measured.map((m) => m.derogatoryDe + m.derogatoryEn)),
+		conditionalDe: sum(measured.map((m) => m.conditionalDe)),
+		evidence: measured.some((m) => m.evidence !== null)
+			? sum(measured.map((m) => m.evidence ?? 0))
+			: null,
+		uncertain: measured.some((m) => m.uncertain !== null)
+			? sum(measured.map((m) => m.uncertain ?? 0))
+			: null,
 	}
 }
 
@@ -963,64 +1007,93 @@ const perSheet = (key, task, mediumId) => {
 	return entry?.records ? entry.usd / entry.records : 0
 }
 
-const round3Keys = currentRound.models.map((id) => runKey(currentRound.id, id))
-const sampleCost = round(
-	sum(
-		Object.values(cost).flatMap((byTask) =>
-			Object.values(byTask).flatMap((byMedium) =>
-				Object.values(byMedium).map((e) => e.usd),
+const keysOf = (roundId) =>
+	ROUNDS.find((r) => r.id === roundId).models.map((id) => runKey(roundId, id))
+const round3Keys = keysOf('round3')
+const round4Keys = keysOf('round4')
+
+/** USD for one round's sample, every task and medium. */
+const sampleCostOf = (keys) =>
+	round(
+		sum(
+			keys.flatMap((key) =>
+				Object.values(cost[key] ?? {}).flatMap((byMedium) =>
+					Object.values(byMedium).map((e) => e.usd),
+				),
 			),
 		),
-	),
-)
+	)
+const sampleCost = sampleCostOf(round3Keys)
 
 /**
  * The full collection, per way of writing and per model. Each scenario includes
  * the keywords, because the museum receives both. The synthesis needs both
  * models' direct texts before it can start, so its price carries both.
  */
-const projection = round3Keys.map((key) => {
-	const scenario = (tasks) =>
-		round(
-			sum(
-				MEDIA.map(
-					(m) =>
-						corpusCounts[m.id] *
-						sum(tasks.map(([k, task]) => perSheet(k, task, m.id))),
+const projectionFor = (keys, tasks) =>
+	keys.map((key) => {
+		const scenario = (tasks) =>
+			round(
+				sum(
+					MEDIA.map(
+						(m) =>
+							corpusCounts[m.id] *
+							sum(tasks.map(([k, task]) => perSheet(k, task, m.id))),
+					),
 				),
+				0,
+			)
+		return {
+			run: key,
+			perSheet: Object.fromEntries(
+				['keywords', ...tasks].map((task) => [
+					task,
+					round(
+						sum(
+							MEDIA.map((m) => perSheet(key, task, m.id) * corpusCounts[m.id]),
+						) / sum(Object.values(corpusCounts)),
+						3,
+					),
+				]),
 			),
-			0,
-		)
-	return {
-		run: key,
-		perSheet: Object.fromEntries(
-			['keywords', 'direct', 'fromKeywords', 'synthesis'].map((task) => [
-				task,
-				round(
-					sum(
-						MEDIA.map((m) => perSheet(key, task, m.id) * corpusCounts[m.id]),
-					) / sum(Object.values(corpusCounts)),
-					3,
-				),
-			]),
-		),
-		full: {
-			direct: scenario([
-				[key, 'keywords'],
-				[key, 'direct'],
-			]),
-			fromKeywords: scenario([
-				[key, 'keywords'],
-				[key, 'fromKeywords'],
-			]),
-			synthesis: scenario([
-				[key, 'keywords'],
-				...round3Keys.map((k) => [k, 'direct']),
-				[key, 'synthesis'],
-			]),
-		},
-	}
-})
+			full: {
+				direct: scenario([
+					[key, 'keywords'],
+					[key, 'direct'],
+				]),
+				fromKeywords: scenario([
+					[key, 'keywords'],
+					[key, 'fromKeywords'],
+				]),
+				synthesis: scenario([
+					[key, 'keywords'],
+					...keys.map((k) => [k, 'direct']),
+					[key, 'synthesis'],
+				]),
+				// Both models' keywords and keyword texts come first.
+				...(tasks.includes('synthesisFromKeywords')
+					? {
+							synthesisFromKeywords: scenario([
+								...keys.map((k) => [k, 'keywords']),
+								...keys.map((k) => [k, 'fromKeywords']),
+								[key, 'synthesisFromKeywords'],
+							]),
+						}
+					: {}),
+			},
+		}
+	})
+const projection = projectionFor(round3Keys, [
+	'direct',
+	'fromKeywords',
+	'synthesis',
+])
+const projection4 = projectionFor(round4Keys, [
+	'direct',
+	'fromKeywords',
+	'synthesis',
+	'synthesisFromKeywords',
+])
 
 // ---------------------------------------------------------------------------
 // Round 2, measured as it was reported in August
@@ -1219,6 +1292,143 @@ const judgeCheck = MEDIA.map((medium) => ({
 }))
 
 // ---------------------------------------------------------------------------
+// Round 4: the museum's notes on round 3
+
+/**
+ * The three notes of Leon's reply on round 3 (saints split from places, since
+ * the page answers them on different sheets), and the lines that show each one
+ * answered.
+ *
+ * The lines are found, not written: `before` and `after` are patterns, and the
+ * script quotes the first German sentence of that sheet's text that matches
+ * them — round 3 for `before`, round 4 for `after`, same line and approach. A
+ * re-run therefore moves the quotes with it, and a pattern that stops matching
+ * shows as a missing quote rather than a stale one.
+ */
+const ROUND4_NOTES = [
+	{
+		id: 'places',
+		said: 'In „Der Astrologe“ (56044 D) Venice is mentioned, but nothing proves the city in the background is Venice. Check for landmarks that clearly identify a city.',
+		changed:
+			'A place is named only on the title, an inscription, the record, or a landmark that exists in one place only, and the text names the landmark. A generic skyline is described, not named. The keyword prompt carries the same rule, and an event of the year the sheet is dated no longer counts as an association.',
+		quotes: [
+			{
+				sheet: '56044 D',
+				line: 'anthropic',
+				approach: 'fromKeywords',
+				before: /Venedig/,
+				after: /Stadt/,
+			},
+		],
+	},
+	{
+		id: 'saints',
+		said: 'Most saints have attributes by which they can be identified. Check for them, and where they are missing, use the conditional again.',
+		changed:
+			'A saint is named on the title, an inscription or a visible attribute, and the text names the attribute. Without one, the text writes in the conditional and says what is missing. v3’s “at most one hedge” is gone; the conditional is now required wherever the evidence is.',
+		quotes: [
+			{
+				sheet: '33656 D',
+				line: 'anthropic',
+				approach: 'fromKeywords',
+				before: /Johannes/,
+				after: /Johannes/,
+			},
+			{
+				sheet: '695 Z',
+				line: 'anthropic',
+				approach: 'fromKeywords',
+				before: /Petrus/,
+				after: /Petrus/,
+			},
+		],
+	},
+	{
+		id: 'wording',
+		said: 'In the German text on „Der Papstesel“ the word „Missgeburt“ is used. Such words should no longer be used.',
+		changed:
+			'Derogatory words for bodies, people and peoples are banned by name in both languages, with neutral words to use instead. A historical term may appear only inside a quoted title or inscription.',
+		quotes: [
+			{
+				sheet: '63714 D',
+				line: 'anthropic',
+				approach: 'direct',
+				before: /Missgeburt/,
+				after: /Mischwesen|Wesen|Gestalt/,
+			},
+		],
+	},
+	{
+		id: 'associations',
+		said: 'Where associated keywords are used, write them in the conditional, or say in the text that it is an association.',
+		changed:
+			'The keywords now reach the text prompt in two blocks, what is visible and what is associated. Anything taken from the second is written in the conditional or worded as a reading — „lässt sich als … lesen“.',
+		quotes: [
+			{
+				sheet: '41708 D',
+				line: 'anthropic',
+				approach: 'fromKeywords',
+				before: /Clavijo|Ramiro/,
+				after: /Clavijo|Ramiro|Legende/,
+			},
+			{
+				sheet: '56044 D',
+				line: 'openai',
+				approach: 'fromKeywords',
+				before: /Tod|Schädel|Vergänglich/,
+				after: /lesen|lässt sich/,
+			},
+		],
+	},
+]
+
+/**
+ * German sentences, split after a full stop that ends one: not after a regnal
+ * numeral or a common abbreviation ("Ramiro I.", "St.", "vgl."), and only before
+ * a capital or an opening quote.
+ */
+const sentences = (text) =>
+	String(text ?? '').split(
+		/(?<=(?<!\b(?:[IVXLC]+|St|Hl|bzw|vgl|ca))[.!?][“”]?)\s+(?=[„A-ZÄÖÜ])/,
+	)
+const firstMatching = (text, pattern) =>
+	sentences(text)
+		.find((s) => pattern.test(s))
+		?.trim() ?? null
+
+const round4Notes = ROUND4_NOTES.map((note) => ({
+	id: note.id,
+	said: note.said,
+	changed: note.changed,
+	sheets: [...new Set(note.quotes.map((q) => q.sheet))].map((objectNumber) => ({
+		id: slugFor(objectNumber),
+		objectNumber,
+	})),
+	quotes: note.quotes.map((q) => {
+		const slug = slugFor(q.sheet)
+		const modelIn = (roundId) =>
+			LINES.find((l) => l.id === q.line).runs.find((r) => r.round === roundId)
+				?.model
+		const textIn = (roundId) =>
+			texts[slug]?.[runKey(roundId, modelIn(roundId))]?.[q.approach]?.german
+				.long
+		return {
+			sheet: slugFor(q.sheet),
+			objectNumber: q.sheet,
+			approach: q.approach,
+			before: {
+				model: modelIn('round3'),
+				text: firstMatching(textIn('round3'), q.before),
+			},
+			after: {
+				model: modelIn('round4'),
+				text: firstMatching(textIn('round4'), q.after),
+			},
+		}
+	}),
+}))
+
+// ---------------------------------------------------------------------------
 // Prompts
 
 /**
@@ -1289,6 +1499,14 @@ const prompts = {
 				specimenDrafts,
 			),
 		),
+		synthesisFromKeywords: await capture(
+			briefing.generateDescriptionsSynthesis(
+				'prints',
+				examples.prints,
+				specimenDrafts,
+				{ fromKeywords: true },
+			),
+		),
 	},
 	drawings: {
 		tags: briefing.generateTagsDrawings(PROMPT_SPECIMEN).trim(),
@@ -1307,6 +1525,14 @@ const prompts = {
 				'drawings',
 				examples.drawings,
 				specimenDrafts,
+			),
+		),
+		synthesisFromKeywords: await capture(
+			briefing.generateDescriptionsSynthesis(
+				'drawings',
+				examples.drawings,
+				specimenDrafts,
+				{ fromKeywords: true },
 			),
 		),
 	},
@@ -1380,12 +1606,17 @@ const manifest = {
 	usage,
 	revision,
 	round3: {
-		date: currentRound.date,
+		date: ROUNDS.find((r) => r.id === 'round3').date,
 		notes,
 		spotChecks,
 		keywordMeasures,
 		textMeasures,
 		cost: { sample: sampleCost, projection, corpus: corpusCounts },
+	},
+	round4: {
+		date: currentRound.date,
+		notes: round4Notes,
+		cost: { sample: sampleCostOf(round4Keys), projection: projection4 },
 	},
 	/**
 	 * The patterns the text marks use, taken from the research repo's rule
@@ -1396,6 +1627,10 @@ const manifest = {
 		hedgeDe: ruleChecks.HEDGE.german.source,
 		hedgeEn: ruleChecks.HEDGE.english.source,
 		technique: ruleChecks.TECHNIQUE.source,
+		derogatoryDe: ruleChecks.DEROGATORY.german.source,
+		derogatoryEn: ruleChecks.DEROGATORY.english.source,
+		conditionalDe: ruleChecks.CONDITIONAL.german.source,
+		conditionalEn: ruleChecks.CONDITIONAL.english.source,
 	},
 	generatedAt: new Date().toISOString().slice(0, 10),
 }

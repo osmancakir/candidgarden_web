@@ -90,7 +90,8 @@ export const FLAG_LABELS: Record<FlagCheck, { label: string; gloss: string }> =
 		},
 		geo: {
 			label: 'not a named place',
-			gloss: 'Filed under Geografie, but a kind of place rather than a named one.',
+			gloss:
+				'Filed under Geografie, but a kind of place rather than a named one.',
 		},
 		role: {
 			label: 'role, not a name',
@@ -116,9 +117,17 @@ export type ModelTags = {
 	flags: Array<KeywordFlag>
 }
 
+/**
+ * One identification a round-4 text makes — a place, a saint, a reading — with
+ * what supports it. Written by the model beside the text, never in it, for the
+ * curators who check it. Earlier rounds have none.
+ */
+export type Evidence = { claim: string; basis: string; certain: boolean }
+
 export type DescriptionSet = {
 	german: { long: string; short: string }
 	english: { long: string; short: string }
+	evidence?: Array<Evidence>
 }
 
 export type WorkEvaluation = {
@@ -134,10 +143,10 @@ export type ScoreRow = {
 } & Record<ScoreCategory, number | null>
 
 /**
- * What became of a model. `finalist`: the current round's two. `previous`: the
- * 25 August finalists, replaced by their successors but kept because the
- * museum's notes were written against them. `retired` models lost on the
- * pilot's own scores; `judge` is the one role a non-contestant can hold.
+ * What became of a model. `finalist`: the current round's two. `previous`: an
+ * earlier round's finalist, replaced by its provider's successor but kept
+ * because the museum's notes were written against it. `retired` models lost on
+ * the pilot's own scores; `judge` is the one role a non-contestant can hold.
  */
 export type ModelStatus = 'finalist' | 'previous' | 'judge' | 'retired'
 
@@ -167,9 +176,13 @@ export function isModelMuted(status: ModelStatus): boolean {
    way of writing the text; only round 3 tried more than one.
    -------------------------------------------------------------------------- */
 
-export type RoundId = 'pilot' | 'revision' | 'round3'
+export type RoundId = 'pilot' | 'revision' | 'round3' | 'round4'
 export type LineId = 'openai' | 'anthropic'
-export type ApproachId = 'direct' | 'fromKeywords' | 'synthesis'
+export type ApproachId =
+	| 'direct'
+	| 'fromKeywords'
+	| 'synthesis'
+	| 'synthesisFromKeywords'
 export type RunKey = `${RoundId}/${string}`
 
 export const runKey = (round: RoundId, model: ModelId): RunKey =>
@@ -216,6 +229,13 @@ export const APPROACHES: Array<{
 		gloss:
 			'Both models’ direct texts, unlabelled as A and B, rewritten into one text by the model named.',
 	},
+	{
+		id: 'synthesisFromKeywords',
+		label: 'Synthesised from both keyword texts',
+		short: 'Synthesis of keyword texts',
+		gloss:
+			'Both models’ keyword texts, unlabelled as A and B, rewritten into one text by the model named. Round 4 only.',
+	},
 ]
 
 export function parseApproach(value: string | null): ApproachId {
@@ -256,6 +276,45 @@ export type TextRuleMeasure = {
 	technique: number
 	placesNamed: number
 	placesTotal: number
+	/** Round 4's checks. Counted on every round, so a fall can be seen. */
+	derogatory: number
+	conditionalDe: number
+	/** Evidence entries, and how many are marked uncertain; null before round 4. */
+	evidence: number | null
+	uncertain: number | null
+}
+
+/** One of the museum's notes on round 3, and what round 4 did about it. */
+export type Round4Note = {
+	id: 'places' | 'saints' | 'wording' | 'associations'
+	said: string
+	changed: string
+	sheets: Array<{ id: string; objectNumber: string }>
+	/**
+	 * The line of each named sheet that shows the note, in round 3 and round 4:
+	 * the first German sentence matching the note's pattern, found by the prep
+	 * script, so a re-run moves it. `text` is null where nothing matched.
+	 */
+	quotes: Array<{
+		sheet: string
+		objectNumber: string
+		approach: ApproachId
+		before: { model: ModelId; text: string | null }
+		after: { model: ModelId; text: string | null }
+	}>
+}
+
+export type Round4 = {
+	date: string
+	notes: Array<Round4Note>
+	cost: {
+		sample: number
+		projection: Array<{
+			run: RunKey
+			perSheet: Record<'keywords' | ApproachId, number>
+			full: Record<ApproachId, number>
+		}>
+	}
 }
 
 export type NoteId =
@@ -423,8 +482,17 @@ export type Manifest = {
 	rounds: Array<Round>
 	lines: Array<Line>
 	round3: Round3
+	round4: Round4
 	/** Regex sources for the text marks, from the research repo's rule checks. */
-	marks: { hedgeDe: string; hedgeEn: string; technique: string }
+	marks: {
+		hedgeDe: string
+		hedgeEn: string
+		technique: string
+		derogatoryDe: string
+		derogatoryEn: string
+		conditionalDe: string
+		conditionalEn: string
+	}
 	generatedAt: string
 }
 
