@@ -48,6 +48,8 @@ const SENSE_CANDIDATES = MAX_TOP_K
 
 /** How much of a matched passage is shown beside a result. */
 const EXCERPT_LENGTH = 180
+/** Two bound parameters a pair, under D1's 100 per statement. */
+const EXCERPT_PAIRS_PER_QUERY = 45
 
 /**
  * D1 refuses a LIKE pattern over 50 bytes, and `contains` wraps the text in two
@@ -442,13 +444,26 @@ async function loadExcerpts(
 ): Promise<Map<string, string>> {
 	if (!wanted.length) return new Map()
 
-	const rows = await prisma.interpretation.findMany({
-		where: {
-			OR: wanted.map(({ id, level }) => ({ resourceId: id, level })),
-			publishedAt: { not: null },
-		},
-		select: { resourceId: true, level: true, body: true },
-	})
+	// D1 binds at most 100 parameters per statement and each pair takes two.
+	// Prisma splits a long `in` list on its own but never an OR of pairs, and
+	// a sense search hands over up to 100 of them.
+	const batches: Array<typeof wanted> = []
+	for (let i = 0; i < wanted.length; i += EXCERPT_PAIRS_PER_QUERY) {
+		batches.push(wanted.slice(i, i + EXCERPT_PAIRS_PER_QUERY))
+	}
+	const rows = (
+		await Promise.all(
+			batches.map((batch) =>
+				prisma.interpretation.findMany({
+					where: {
+						OR: batch.map(({ id, level }) => ({ resourceId: id, level })),
+						publishedAt: { not: null },
+					},
+					select: { resourceId: true, level: true, body: true },
+				}),
+			),
+		)
+	).flat()
 
 	return new Map(
 		rows.map((row) => [`${row.resourceId}:${row.level}`, excerpt(row.body)]),
