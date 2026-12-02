@@ -5,9 +5,9 @@ Here are a few things you get today:
 - [React Router](https://reactrouter.com/) is the web framework of choice
 - Server-rendered deployment on
   [Cloudflare Workers](https://workers.cloudflare.com/)
-- Managed [PostgreSQL](https://www.postgresql.org/) application database with
-  [pgvector](https://github.com/pgvector/pgvector) support, connected through
-  [Cloudflare Hyperdrive](https://developers.cloudflare.com/hyperdrive/)
+- [Cloudflare D1](https://developers.cloudflare.com/d1/) (SQLite) application
+  database, with the reading embeddings in
+  [Cloudflare Vectorize](https://developers.cloudflare.com/vectorize/)
 - Cloudflare Workers observability with sampled logs and traces
 - [GitHub Actions](https://github.com/features/actions) with testing and deploy
   on merge for both production and staging environments

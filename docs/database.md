@@ -104,10 +104,20 @@ node --env-file=.env scripts/embed-interpretations.mjs --env production --apply
 The metadata indexes (`resourceId`, `level`, `drift`) must exist **before**
 vectors are inserted; Vectorize does not index vectors retroactively.
 
-## Moving from PostgreSQL (one-off, 2026-12)
+## Moving from PostgreSQL (done, 2026-12-02)
 
-The data came from Amazon RDS. `scripts/migrate-postgres-to-d1.mjs` does the
-copy; the order below keeps writes from being lost.
+Production moved from Amazon RDS to D1 and Vectorize on 2026-12-02 (PR #1). The
+RDS instance, its security group and the Hyperdrive config are deleted. The last
+Postgres state survives as one RDS snapshot, `candidgarden-production-snapshot`
+(eu-central-1, 20 GB, taken at deletion), which restores a working instance in
+minutes. No row was written after the final export, so it holds the same data D1
+started from.
+
+The steps below are how it was done, kept for reference; rerunning `export`
+needs a Postgres restored from that snapshot, passed as `--source-url`.
+
+`scripts/migrate-postgres-to-d1.mjs` does the copy; the order below keeps writes
+from being lost.
 
 1. **Once:** give the Cloudflare API token "D1: Edit" and "Vectorize: Edit",
    then create the Vectorize indexes and their metadata indexes:
@@ -141,6 +151,10 @@ copy; the order below keeps writes from being lost.
    in sessions carry over, because the `Session` rows do.
 4. Watch `npx wrangler tail --env production` for a day, then delete the
    Hyperdrive config and the RDS instance.
+
+D1 binds at most 100 parameters per statement, where Postgres and local SQLite
+allow tens of thousands, so tests do not catch an overrun. Any query fed by
+Vectorize matches goes through `inBatches` (`app/utils/batches.server.ts`).
 
 The scripts that analyse the corpus offline (`build-drift-deck`,
 `export-embedding-atlas`, `export-atlas-texts`, `pick-drift-paintings`,

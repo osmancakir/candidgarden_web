@@ -63,10 +63,10 @@ sensitive path to `STRONG_PATHS` there and both runtimes pick it up — do not
 duplicate the list.
 
 - **Production (Worker):** Cloudflare rate-limiting bindings declared in
-  `wrangler.jsonc`. The check runs before a Hyperdrive client is opened, so a
-  flood cannot exhaust the database connection pool. The key derives from
-  `CF-Connecting-IP`, which Cloudflare sets itself and strips from client input,
-  so it cannot be spoofed the way `X-Forwarded-For` can.
+  `wrangler.jsonc`. The check runs before any D1 query, so a flood is turned
+  away before it reaches the database. The key derives from `CF-Connecting-IP`,
+  which Cloudflare sets itself and strips from client input, so it cannot be
+  spoofed the way `X-Forwarded-For` can.
 - **Node harness:** `express-rate-limit` with the same tiers, deliberately
   loosened during development and Playwright runs.
 
