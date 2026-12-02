@@ -96,12 +96,18 @@ export async function action({ request }: Route.ActionArgs) {
 		return redirect('/settings/profile')
 	}
 
-	await prisma.$transaction(async ($prisma) => {
-		await $prisma.userImage.deleteMany({ where: { userId } })
-		await $prisma.user.update({
-			where: { id: userId },
-			data: { image: { create: image } },
-		})
+	if (!image) return redirect('/settings/profile')
+
+	// One nested write rather than delete-then-create in a transaction: D1 does
+	// not make Prisma transactions atomic, so a single upsert is the safe form.
+	// The alt text belonged to the old picture, so it goes with it.
+	await prisma.user.update({
+		where: { id: userId },
+		data: {
+			image: {
+				upsert: { create: image, update: { ...image, altText: null } },
+			},
+		},
 	})
 
 	return redirect('/settings/profile')

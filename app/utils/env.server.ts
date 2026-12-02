@@ -2,9 +2,9 @@ import { z } from 'zod'
 
 const schema = z.object({
 	NODE_ENV: z.enum(['production', 'development', 'test'] as const),
-	// Node development/tests use this directly. Production Workers use the
-	// HYPERDRIVE binding instead.
-	DATABASE_URL: z.string().url().optional(),
+	// A file: URL to a local SQLite database, for Node development, tests and
+	// scripts. Production Workers use the D1 binding (`DB`) instead.
+	DATABASE_URL: z.string().optional(),
 	SESSION_SECRET: z.string(),
 	HONEYPOT_SECRET: z.string(),
 	// If you plan on using Sentry, remove the .optional()

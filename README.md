@@ -21,7 +21,7 @@ machine truth.
   motif, subject class, period, collection, attribution, agreement, or Panofsky
   level.
 - **Searches by meaning.** Queries are embedded with `bge-m3` and ranked against
-  1,024-dimensional interpretation vectors in PostgreSQL with pgvector.
+  1,024-dimensional interpretation vectors in Cloudflare Vectorize.
 - **Keeps uncertainty visible.** Generated readings are labelled provisional;
   confidence represents observed agreement rather than truth, and authenticated
   researchers can review the underlying records.
@@ -124,8 +124,8 @@ flowchart LR
     Browser[Browser] --> Worker[React Router SSR<br/>Cloudflare Worker]
     Worker --> Assets[Static app + Atlas binary]
     Worker --> AI[Workers AI<br/>bge-m3]
-    Worker --> Hyperdrive[Cloudflare Hyperdrive]
-    Hyperdrive --> DB[(Amazon RDS<br/>PostgreSQL + pgvector)]
+    Worker --> DB[(Cloudflare D1<br/>SQLite)]
+    Worker --> Vectorize[(Cloudflare Vectorize)]
     Worker --> KV[(Workers KV<br/>+ isolate LRU)]
     Worker --> S3[(Private Amazon S3)]
     S3 --> Images[Cloudflare Image<br/>Transformations]
@@ -133,18 +133,18 @@ flowchart LR
 ```
 
 Production runs as a server-rendered React Router application on Cloudflare
-Workers. Hyperdrive connects request-local Prisma clients to Amazon RDS; Workers
-AI embeds semantic queries; private S3 holds uploaded originals; and Cloudflare
-transforms and caches images at the edge. A Node/Express runtime is kept as the
-local-development and Playwright harness.
+Workers. Request-local Prisma clients read and write D1; Workers AI embeds
+semantic queries and Vectorize ranks them; private S3 holds uploaded originals;
+and Cloudflare transforms and caches images at the edge. A Node/Express runtime
+is kept as the local-development and Playwright harness.
 
 | Area                  | Technology                                                               |
 | --------------------- | ------------------------------------------------------------------------ |
 | Application           | React 19, React Router 7, TypeScript, Tailwind CSS                       |
-| Data                  | PostgreSQL 17, Prisma, pgvector, Amazon RDS                              |
-| Search and projection | Workers AI `bge-m3`, IVFFlat cosine search, UMAP                         |
+| Data                  | Cloudflare D1 (SQLite), Prisma, Cloudflare Vectorize                     |
+| Search and projection | Workers AI `bge-m3`, Vectorize cosine search, UMAP                       |
 | Visualisation         | three.js, WebGL, custom shaders, compact binary assets                   |
-| Infrastructure        | Cloudflare Workers, Hyperdrive, KV, Image Transformations, Amazon S3     |
+| Infrastructure        | Cloudflare Workers, D1, Vectorize, KV, Image Transformations, Amazon S3  |
 | Reliability           | Vitest, Testing Library, Playwright, MSW, ESLint, Sentry, GitHub Actions |
 
 ## Testing and delivery
@@ -154,8 +154,7 @@ runtimes:
 
 - **Vitest and Testing Library** cover authentication, security headers, error
   handling, UI utilities, and route behaviour. Parallel workers receive isolated
-  PostgreSQL schemas, while MSW keeps third-party calls deterministic and
-  offline.
+  SQLite databases, while MSW keeps third-party calls deterministic and offline.
 - **Playwright** covers onboarding, profile management, two-factor
   authentication, passkeys, and error boundaries through the browser.
 - **Static checks** include ESLint, generated React Router and Cloudflare types,
@@ -185,21 +184,19 @@ npm run lint
 This project makes its compromises explicit because the interface can otherwise
 make uncertain data look more authoritative than it is.
 
-| Decision                                                       | Benefit                                                              | Cost                                                                                |
-| -------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Fit the Atlas offline and keep its coordinates fixed           | Searches remain comparable and request-time compute stays small      | The projection must be regenerated when the corpus or model changes                 |
-| Use UMAP for the Atlas                                         | Preserves useful local neighbourhoods in an explorable view          | Global distances, cluster sizes, and gaps are not reliable measurements             |
-| Ship custom binary geometry and load labels on demand          | Keeps 89,800 points to about 1.6 MB and avoids shipping every title  | Adds format-versioning code and a network request on first hover                    |
-| Disable Hyperdrive query caching                               | Preserves authentication, mutation, and read-after-write correctness | Gives up a potential database-read optimisation                                     |
-| Keep RDS private and run migrations separately from deployment | Avoids opening the database to generic hosted runners                | Makes migrations an explicit operational step before release                        |
-| Render the Atlas in WebGL                                      | Makes a dense, interactive 89,800-point view practical               | The point cloud still lacks a complete non-WebGL and keyboard-accessible equivalent |
+| Decision                                              | Benefit                                                             | Cost                                                                                |
+| ----------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Fit the Atlas offline and keep its coordinates fixed  | Searches remain comparable and request-time compute stays small     | The projection must be regenerated when the corpus or model changes                 |
+| Use UMAP for the Atlas                                | Preserves useful local neighbourhoods in an explorable view         | Global distances, cluster sizes, and gaps are not reliable measurements             |
+| Ship custom binary geometry and load labels on demand | Keeps 89,800 points to about 1.6 MB and avoids shipping every title | Adds format-versioning code and a network request on first hover                    |
+| Move from Amazon RDS to D1 and Vectorize              | No database server, network path or connection pool to run          | SQLite's limits (no real transactions, ASCII-only case folding, 100 vector matches) |
+| Render the Atlas in WebGL                             | Makes a dense, interactive 89,800-point view practical              | The point cloud still lacks a complete non-WebGL and keyboard-accessible equivalent |
 
 ## Run locally
 
 ### Prerequisites
 
 - Node.js 22.18 or newer
-- Docker with Compose
 
 ### Setup
 
@@ -208,8 +205,7 @@ git clone https://github.com/osmancakir/candidgarden_web.git
 cd candidgarden_web
 npm ci
 cp .env.example .env
-npm run db:start
-npx prisma migrate deploy
+npm run db:migrate
 npx prisma generate
 npx prisma db seed
 npm run dev
@@ -218,14 +214,12 @@ npm run dev
 The default development server uses MSW-backed third-party integrations, so it
 does not need real email or S3 credentials. See
 [Getting Started](./docs/getting-started.md) for the development workflow and
-[Deployment](./docs/deployment.md) for the Cloudflare, RDS, and S3 production
-setup.
+[Deployment](./docs/deployment.md) for the Cloudflare and S3 production setup.
 
 ## Documentation
 
 - [Atlas pipeline and rendering](./docs/atlas.md)
-- [Database and pgvector](./docs/database.md)
-- [Amazon RDS setup](./docs/amazon-rds-postgresql.md)
+- [Database: D1, Vectorize and migrations](./docs/database.md)
 - [Image storage](./docs/image-storage.md)
 - [Deployment](./docs/deployment.md)
 - [Security model](./docs/security.md)

@@ -1,50 +1,32 @@
 # Cloudflare Workers Deployment
 
 The production application runs as a server-rendered React Router application on
-Cloudflare Workers. Amazon RDS remains the PostgreSQL system of record and is
-reached through Cloudflare Hyperdrive. Uploaded images remain in private Amazon
-S3 buckets.
+Cloudflare Workers. Data lives in Cloudflare D1 and the reading vectors in
+Cloudflare Vectorize, both Worker bindings; uploaded images remain in private
+Amazon S3 buckets. The account must be on **Workers Paid**: the database is
+larger than the free plan's 500 MB per D1 database, and the vectors exceed the
+free Vectorize allowance.
 
 The Node/Express entry point is retained only as the local development and test
 harness. Fly.io, its container image, and its deployment workflow are no longer
 used.
 
-## 1. Prepare Amazon RDS for Hyperdrive
+## 1. Create the D1 databases and Vectorize indexes
 
-Create separate RDS PostgreSQL databases and users for production and staging.
-Follow the [RDS setup guide](./amazon-rds-postgresql.md), including TLS,
-backups, and least-privilege database permissions.
-
-Hyperdrive must be able to reach the database. Use one of Cloudflare's
-documented AWS RDS connectivity options:
-
-- a public RDS endpoint whose security group permits the documented Hyperdrive
-  egress addresses; or
-- a private connection through Workers VPC or Cloudflare Tunnel.
-
-See Cloudflare's
-[Amazon RDS/Aurora guide](https://developers.cloudflare.com/hyperdrive/examples/connect-to-postgres/postgres-database-providers/aws-rds-aurora/)
-before changing the RDS network boundary.
-
-Create cache-disabled Hyperdrive configurations because this application has
-authentication, sessions, mutations, and read-after-write behavior:
+`wrangler.jsonc` already names `candidgarden-production` and
+`candidgarden-staging` (D1) and `candidgarden-interpretations` /
+`candidgarden-interpretations-staging` (Vectorize). For a fresh account, create
+them and put the new D1 ids in `wrangler.jsonc` and
+`scripts/lib/cloudflare.mjs`:
 
 ```sh
-npx wrangler hyperdrive create candidgarden-production \
-  --connection-string="$PRODUCTION_DATABASE_URL" \
-  --caching-disabled \
-  --sslmode=verify-full
-
-npx wrangler hyperdrive create candidgarden-staging \
-  --connection-string="$STAGING_DATABASE_URL" \
-  --caching-disabled \
-  --sslmode=verify-full
+npx wrangler d1 create candidgarden-production --location weur
+npx wrangler d1 create candidgarden-staging --location weur
 ```
 
-Replace the all-zero Hyperdrive IDs under `env.production` and `env.staging` in
-`wrangler.jsonc` with the IDs returned by those commands. The placeholder IDs
-deliberately prevent a real deployment from connecting to an unintended
-database.
+The Vectorize indexes and their metadata indexes are created as in
+[Database → Moving from PostgreSQL](./database.md#moving-from-postgresql-one-off-2026-12),
+step 1 — metadata indexes first, then vectors.
 
 ## 1b. Create the KV cache namespaces
 
@@ -112,31 +94,19 @@ The existing `npm run dev` command continues to use the Node/MSW harness and
 
 ## 4. Apply database migrations
 
-Prisma CLI does not run inside the Worker, and the deploy workflow does not run
-migrations. RDS only accepts connections from allowlisted addresses, so apply
-checked-in migrations **manually, before pushing**, from a machine whose IP the
-security group permits:
+The deploy workflow applies pending D1 migrations just before deploying each
+environment (`npm run db:migrate:staging` / `db:migrate:production`), so the
+GitHub token needs "D1: Edit". To apply them by hand:
 
 ```sh
-DATABASE_URL="$PRODUCTION_DATABASE_URL?connect_timeout=30" npx prisma migrate deploy
-DATABASE_URL="$STAGING_DATABASE_URL?connect_timeout=30" npx prisma migrate deploy
+npm run db:migrate:staging
+npm run db:migrate:production
 ```
-
-`connect_timeout=30` is not optional over a slow or distant link. Prisma's
-default is five seconds, and the engine reports a timeout as **P1001, "Can't
-reach database server"** — which reads like an allowlist problem and is not one.
-If you see P1001, check `nc -z <host> 5432` first: if the port answers, the
-security group is fine and the timeout is what needs raising. (Use `?` above
-only if the URL has no query string of its own; otherwise append `&`.)
 
 Migrations must land before the code that depends on them. For anything
 destructive, use **widen then narrow**: add the new column, deploy code that
-writes both, backfill, then drop the old column in a later change.
-
-Never expose RDS publicly only to make a generic hosted CI runner work. If you
-later want migrations automated, use a self-hosted runner, private
-connectivity, or a short-lived tightly scoped administrative path — not a
-standing allowlist entry.
+writes both, backfill, then drop the old column in a later change. See
+[Database](./database.md) for how migrations are written.
 
 ## 5. Build and deploy
 
@@ -163,7 +133,8 @@ CLOUDFLARE_ENV=staging npx wrangler deploy --dry-run
 
 The deployment workflow expects these GitHub repository secrets:
 
-- `CLOUDFLARE_API_TOKEN` with permission to deploy the Worker; and
+- `CLOUDFLARE_API_TOKEN` with permission to deploy the Worker and "D1: Edit" to
+  apply migrations; and
 - `CLOUDFLARE_ACCOUNT_ID`.
 
 `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, and `SENTRY_PROJECT` are optional; without
@@ -172,7 +143,7 @@ them the build simply skips sourcemap upload.
 The Worker application secrets from step 3 live in Cloudflare, not GitHub. A
 push to `dev` deploys staging and a push to `main` deploys production after
 linting, type checking, the Node and Worker builds, Vitest, and Playwright
-succeed. Database migrations are not part of this workflow — see step 4.
+succeed. Pending D1 migrations are applied just before each deploy — see step 4.
 
 ## 7. Domains, rate limits, and observability
 
@@ -181,8 +152,8 @@ environment-specific routes to `wrangler.jsonc`.
 
 Rate limiting runs in the Worker itself through the three rate-limiting bindings
 declared in `wrangler.jsonc` (10/100/1000 requests per minute). The tiers are
-enforced before a Hyperdrive client is opened, so a flood cannot exhaust the
-connection pool. Which paths are sensitive is decided in
+enforced before a database client is built, so a flood is turned away before it
+costs a D1 query. Which paths are sensitive is decided in
 `app/utils/rate-limit.server.ts`, shared with the Node harness — edit that one
 list rather than adding dashboard rules. Cloudflare WAF rules remain useful for
 coarser protection (country blocks, bot scoring) but are no longer required for

@@ -3,9 +3,7 @@
 	"name": "candidgarden",
 	"main": "./workers/app.ts",
 	"compatibility_date": "2026-08-01",
-	"compatibility_flags": [
-		"nodejs_compat"
-	],
+	"compatibility_flags": ["nodejs_compat"],
 	"upload_source_maps": true,
 	"assets": {
 		"binding": "ASSETS",
@@ -40,11 +38,22 @@
 	},
 	// Wrangler environments do not inherit bindings from the top level, so every
 	// binding below is repeated verbatim in `env.staging` and `env.production`.
-	"hyperdrive": [
+	// `vite dev` keeps D1 in .wrangler/state (load it with
+	// `wrangler d1 migrations apply candidgarden-staging --local`). Vectorize has
+	// no local emulation, so semantic search degrades to the unranked index
+	// locally; add `"remote": true` below to query the staging index instead.
+	"d1_databases": [
 		{
-			"binding": "HYPERDRIVE",
-			"id": "00000000000000000000000000000000",
-			"localConnectionString": "postgresql://candidgarden:candidgarden@localhost:5432/candidgarden?schema=public",
+			"binding": "DB",
+			"database_name": "candidgarden-staging",
+			"database_id": "79cfac11-279a-4841-aa03-b9b189acfd30",
+			"migrations_dir": "prisma/migrations",
+		},
+	],
+	"vectorize": [
+		{
+			"binding": "VECTORIZE",
+			"index_name": "candidgarden-interpretations-staging",
 		},
 	],
 	"kv_namespaces": [
@@ -69,7 +78,7 @@
 			"namespace_id": "1001",
 			"simple": {
 				"limit": 10,
-				"period": 60
+				"period": 60,
 			},
 		},
 		{
@@ -77,7 +86,7 @@
 			"namespace_id": "1002",
 			"simple": {
 				"limit": 100,
-				"period": 60
+				"period": 60,
 			},
 		},
 		{
@@ -85,7 +94,7 @@
 			"namespace_id": "1003",
 			"simple": {
 				"limit": 1000,
-				"period": 60
+				"period": 60,
 			},
 		},
 	],
@@ -105,10 +114,18 @@
 					"AWS_S3_BUCKET",
 				],
 			},
-			"hyperdrive": [
+			"d1_databases": [
 				{
-					"binding": "HYPERDRIVE",
-					"id": "00000000000000000000000000000000",
+					"binding": "DB",
+					"database_name": "candidgarden-staging",
+					"database_id": "79cfac11-279a-4841-aa03-b9b189acfd30",
+					"migrations_dir": "prisma/migrations",
+				},
+			],
+			"vectorize": [
+				{
+					"binding": "VECTORIZE",
+					"index_name": "candidgarden-interpretations-staging",
 				},
 			],
 			"kv_namespaces": [
@@ -126,7 +143,7 @@
 					"namespace_id": "1001",
 					"simple": {
 						"limit": 10,
-						"period": 60
+						"period": 60,
 					},
 				},
 				{
@@ -134,7 +151,7 @@
 					"namespace_id": "1002",
 					"simple": {
 						"limit": 100,
-						"period": 60
+						"period": 60,
 					},
 				},
 				{
@@ -142,7 +159,7 @@
 					"namespace_id": "1003",
 					"simple": {
 						"limit": 1000,
-						"period": 60
+						"period": 60,
 					},
 				},
 			],
@@ -180,10 +197,18 @@
 					"AWS_S3_BUCKET",
 				],
 			},
-			"hyperdrive": [
+			"d1_databases": [
 				{
-					"binding": "HYPERDRIVE",
-					"id": "48aaabf6c3d843fbbe6d22bedf28a355",
+					"binding": "DB",
+					"database_name": "candidgarden-production",
+					"database_id": "c0b5b01b-eb11-44d7-a457-25fafd8fd5a0",
+					"migrations_dir": "prisma/migrations",
+				},
+			],
+			"vectorize": [
+				{
+					"binding": "VECTORIZE",
+					"index_name": "candidgarden-interpretations",
 				},
 			],
 			"kv_namespaces": [
@@ -201,7 +226,7 @@
 					"namespace_id": "1001",
 					"simple": {
 						"limit": 10,
-						"period": 60
+						"period": 60,
 					},
 				},
 				{
@@ -209,7 +234,7 @@
 					"namespace_id": "1002",
 					"simple": {
 						"limit": 100,
-						"period": 60
+						"period": 60,
 					},
 				},
 				{
@@ -217,7 +242,7 @@
 					"namespace_id": "1003",
 					"simple": {
 						"limit": 1000,
-						"period": 60
+						"period": 60,
 					},
 				},
 			],

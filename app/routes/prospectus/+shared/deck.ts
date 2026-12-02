@@ -627,8 +627,8 @@ export function buildDeck(f: DeckFigures): Array<Slide> {
 			},
 			does: [
 				{
-					de: `Semantische Suche: Anfragen werden eingebettet und gegen ${deNum(ARCHIVE.dimensions)}-dimensionale Vektoren in PostgreSQL mit pgvector gerankt. Gefunden wird nach Bedeutung, nicht nach Zeichenkette.`,
-					en: `Semantic search: queries are embedded and ranked against ${enNum(ARCHIVE.dimensions)}-dimensional vectors in PostgreSQL with pgvector. Retrieval is by meaning, not by string match.`,
+					de: `Semantische Suche: Anfragen werden eingebettet und gegen ${deNum(ARCHIVE.dimensions)}-dimensionale Vektoren in Cloudflare Vectorize gerankt. Gefunden wird nach Bedeutung, nicht nach Zeichenkette.`,
+					en: `Semantic search: queries are embedded and ranked against ${enNum(ARCHIVE.dimensions)}-dimensional vectors in Cloudflare Vectorize. Retrieval is by meaning, not by string match.`,
 				},
 				{
 					de: 'Wikidata-Abgleich für Künstler, Werke und besitzende Institutionen. Mehrdeutigkeit wird zurückgehalten, nicht geraten.',

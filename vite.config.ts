@@ -123,6 +123,11 @@ export default defineConfig((config) => {
 						? './app/generated/prisma-worker/client.ts'
 						: './app/generated/prisma-node/client.ts',
 				),
+				'#db-adapter': path.resolve(
+					isCloudflare
+						? './app/utils/db-adapter.worker.ts'
+						: './app/utils/db-adapter.node.ts',
+				),
 			},
 		},
 		build: {

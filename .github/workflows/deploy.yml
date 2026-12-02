@@ -56,18 +56,6 @@ jobs:
   vitest:
     name: ⚡ Vitest
     runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_USER: candidgarden
-          POSTGRES_PASSWORD: candidgarden
-          POSTGRES_DB: candidgarden_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U candidgarden -d candidgarden_test"
-          --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - name: ⬇️ Checkout repo
         uses: actions/checkout@v4
@@ -87,18 +75,6 @@ jobs:
     name: 🎭 Playwright
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_USER: candidgarden
-          POSTGRES_PASSWORD: candidgarden
-          POSTGRES_DB: candidgarden
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U candidgarden -d candidgarden"
-          --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - name: ⬇️ Checkout repo
         uses: actions/checkout@v4
@@ -123,7 +99,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 4
       - name: 🛠 Migrate and seed database
-        run: npx prisma migrate reset --force
+        run: npm run db:migrate && npx prisma db seed
       - name: 🏗 Build Node test harness
         run: npm run build
       - name: 🎭 Playwright tests
@@ -158,13 +134,18 @@ jobs:
           cache: npm
       - name: 📥 Download deps
         run: npm ci
-      # Migrations are applied manually, not here. RDS is not publicly
-      # reachable from a hosted runner, and opening it to one is not worth the
-      # exposure. Run `npx prisma migrate deploy` against the target database
-      # before pushing — see docs/deployment.md step 4.
+      # D1 migrations go out before the code that needs them. `wrangler d1
+      # migrations apply` skips what the database already holds, so this is a
+      # no-op on most pushes. The token needs "D1: Edit".
+      - name: 🛠 Migrate staging D1
+        if: github.ref == 'refs/heads/dev'
+        run: npm run db:migrate:staging
       - name: 🚀 Deploy staging
         if: github.ref == 'refs/heads/dev'
         run: npm run deploy:staging
+      - name: 🛠 Migrate production D1
+        if: github.ref == 'refs/heads/main'
+        run: npm run db:migrate:production
       - name: 🚀 Deploy production
         if: github.ref == 'refs/heads/main'
         run: npm run deploy:production

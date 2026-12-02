@@ -3,6 +3,11 @@ import deckData from '#app/data/drift/deck.json'
 import notesData from '#app/data/drift/notes.json'
 import { prisma } from '#app/utils/db.server.ts'
 import {
+	getVectors,
+	queryVectors,
+	resolveMatches,
+} from '#app/utils/semantic-search.server.ts'
+import {
 	EXPLOIT_AFTER,
 	NEAREST_PER_BATCH,
 	isVerdictValue,
@@ -23,7 +28,7 @@ import {
  *
  * Two things are worth knowing before reading the rest. The first is that this
  * feature never calls Workers AI: the drift vector is an average of vectors
- * already in the database, so unlike `sense` search it has no query to embed,
+ * already in the index, so unlike `sense` search it has no query to embed,
  * costs no neurons, and cannot be taken down by a daily quota. The second is
  * that everything it measures is measured *relative to what the reader was
  * shown*. There is no claim here about the archive, or about art, or about the
@@ -123,17 +128,6 @@ const DECK_CARDS: Array<DriftCard> = DECK.cards.map((card) => ({
 
 const DECK_BY_ID = new Map(DECK_CARDS.map((card) => [card.id, card]))
 
-/**
- * Every painting the deck was allowed to deal, dealt or not.
- *
- * The cards drawn towards a reader mid-drift come from the reading index rather
- * than from the deck, so without this they would come from the whole archive —
- * and the whole archive is what the deck exists to stop dealing. A reader who
- * has pulled four Vermeers would be answered with an engraved copy of one:
- * genuinely the nearest thing in the space, and not a painting.
- */
-const POOL = DECK.poolWorks
-
 export const deckFacts: DriftDeckFacts = {
 	paintings: DECK.pool.paintings,
 	painters: DECK.pool.painters,
@@ -142,9 +136,6 @@ export const deckFacts: DriftDeckFacts = {
 	medianCluster: DECK.coverage.medianCluster,
 	builtAt: DECK.builtAt,
 }
-
-/** See `app/utils/semantic-search.server.ts` — same index, same reason. */
-const PROBES = 10
 
 /**
  * How far past the wanted count the nearest-neighbour scan reaches.
@@ -157,6 +148,10 @@ const PROBES = 10
  * The pool filter is the one exception: it runs *inside* the scan rather than
  * after it. It has to, because the pool is a seventh of the index and a scan
  * sized to return 48 rows before filtering would come back with seven.
+ *
+ * Vectorize clamps the whole scan to `MAX_TOP_K` readings, so for a readout of
+ * twelve this asks for far more than it gets; the painter cap below thins what
+ * there is.
  */
 const NEAREST_OVERFETCH = 12
 
@@ -336,7 +331,7 @@ export function parseVerdicts(raw: unknown): Array<IncomingVerdict> {
  * same card twice changes their mind about it, they do not vote twice. Written
  * one at a time because the unique constraint makes a `createMany` fail whole
  * rather than skip the collision, and a lost batch is worse than four round
- * trips over Hyperdrive.
+ * trips to D1.
  */
 export async function recordVerdicts({
 	driftId,
@@ -484,9 +479,9 @@ export async function nextCards({
  * The reader's pulls as one direction in the reading space, with their pushes
  * subtracted off — the Rocchio construction, and no more than that.
  *
- * The averaging happens in Postgres rather than here: pgvector's `avg()` returns
- * one 1024-float row where fetching the inputs would pull one per reading per
- * work across Hyperdrive to compute the same thing.
+ * Every reading of every pulled work counts once, as pgvector's `avg()` over
+ * the readings did before the vectors moved to Vectorize: the ledger names the
+ * readings, Vectorize hands back their values, and the mean is taken here.
  *
  * Returns null when nothing the index can see has pulled the reader — which is
  * a real state rather than an error, and stays reachable after the deck became
@@ -498,20 +493,35 @@ async function driftVector(state: DriftState): Promise<number[] | null> {
 	const pushed = state.pushed.slice(0, MAX_VECTOR_INPUTS)
 	if (pulled.length === 0) return null
 
-	const rows = await prisma.$queryRawUnsafe<
-		Array<{ pulled: string | null; pushed: string | null }>
-	>(
-		`SELECT (avg(embedding) FILTER (WHERE resource_id = ANY($1::int[])))::text AS pulled,
-		        (avg(embedding) FILTER (WHERE resource_id = ANY($2::int[])))::text AS pushed
-		   FROM "InterpretationEmbedding"
-		  WHERE resource_id = ANY($1::int[]) OR resource_id = ANY($2::int[])`,
-		pulled,
-		pushed,
+	const readings = await prisma.interpretationEmbedding.findMany({
+		where: { resourceId: { in: [...pulled, ...pushed] } },
+		select: { interpretationId: true, resourceId: true },
+	})
+	const vectors = new Map(
+		(await getVectors(readings.map((r) => r.interpretationId))).map((v) => [
+			v.id,
+			v.values,
+		]),
 	)
+	const meanOf = (works: Array<number>) => {
+		const wanted = new Set(works)
+		const inputs = readings
+			.filter((r) => wanted.has(r.resourceId))
+			.map((r) => vectors.get(r.interpretationId))
+			.filter((v): v is number[] => Boolean(v))
+		if (inputs.length === 0) return null
+		const mean = new Array<number>(inputs[0]!.length).fill(0)
+		for (const input of inputs) {
+			for (let index = 0; index < mean.length; index++) {
+				mean[index]! += input[index]! / inputs.length
+			}
+		}
+		return mean
+	}
 
-	const pulledVector = parseVector(rows[0]?.pulled)
+	const pulledVector = meanOf(pulled)
 	if (!pulledVector) return null
-	const pushedVector = parseVector(rows[0]?.pushed)
+	const pushedVector = meanOf(pushed)
 
 	const vector = pulledVector
 	if (pushedVector) {
@@ -520,9 +530,8 @@ async function driftVector(state: DriftState): Promise<number[] | null> {
 		}
 	}
 
-	// Renormalised because cosine distance ignores magnitude but pgvector's
-	// `<=>` still has to divide by it, and a unit vector keeps the comparison
-	// with stored vectors exact rather than merely proportional.
+	// Renormalised so the query is a unit vector like every stored one, which
+	// keeps the cosine scores comparable with the ranked index's.
 	let norm = 0
 	for (const value of vector) norm += value * value
 	norm = Math.sqrt(norm)
@@ -532,19 +541,19 @@ async function driftVector(state: DriftState): Promise<number[] | null> {
 	return vector
 }
 
-function parseVector(text: string | null | undefined): Array<number> | null {
-	if (!text) return null
-	const inner = text.slice(1, -1)
-	if (!inner) return null
-	return inner.split(',').map(Number)
-}
-
 /**
  * Works nearest the drift vector that this drift has not been shown.
  *
- * The same index, operator and probes as `searchInterpretations`, for the same
- * reasons documented there — in particular `<=>` rather than `<->`, which would
- * silently fall back to a sequential scan over 89,800 rows instead of failing.
+ * The pool is every painting the deck was allowed to deal, dealt or not.
+ * Without it the nearest cards would come from the whole archive — and the
+ * whole archive is what the deck exists to stop dealing: a reader who has
+ * pulled four Vermeers would be answered with an engraved copy of one.
+ *
+ * The pool filter runs inside the Vectorize query — every vector of a pool
+ * painting carries `drift: true` metadata, set by the embedding upload from
+ * `deck.json`'s `poolWorks` — because the pool is a seventh of the index and a
+ * scan sized for the answer would come back with almost nothing after it.
+ * Everything else (one row per work, unseen only, has an image) runs after.
  */
 async function nearestUnseen({
 	state,
@@ -558,76 +567,68 @@ async function nearestUnseen({
 	const vector = await driftVector(state)
 	if (!vector) return []
 
-	const excluded = [...state.seen, ...exclude]
-	const literal = `[${vector.join(',')}]`
+	const excluded = new Set([...state.seen, ...exclude])
+	const matches = await queryVectors(vector, {
+		topK: limit * NEAREST_OVERFETCH * PAINTER_OVERFETCH,
+		filter: { drift: true },
+	})
 
-	const rows = await prisma.$transaction(async (tx) => {
-		await tx.$executeRawUnsafe(`SET LOCAL ivfflat.probes = ${PROBES}`)
-		return tx.$queryRawUnsafe<
-			Array<{
-				resource_id: number
-				distance: number
-				title: string | null
-				title_en: string | null
-				not_before: number | null
-				not_after: number | null
-				institution: string | null
-				objectKey: string | null
-				artist: string | null
-				motifs: Array<string> | null
-			}>
-		>(
-			`WITH candidates AS (
-			     SELECT e.resource_id, e.embedding <=> $1::vector AS distance
-			       FROM "InterpretationEmbedding" e
-			      WHERE e.resource_id = ANY($5::int[])
-			      ORDER BY e.embedding <=> $1::vector
-			      LIMIT $2
-			 ),
-			 best AS (
-			     SELECT DISTINCT ON (resource_id) resource_id, distance
-			       FROM candidates
-			      WHERE resource_id <> ALL($3::int[])
-			      ORDER BY resource_id, distance
-			 )
-			 SELECT b.resource_id,
-			        b.distance,
-			        r.title,
-			        r.title_en,
-			        r.not_before,
-			        r.not_after,
-			        -- The register's name where the holder was reconciled. Cards
-			        -- built into the deck resolve this the same way, in
-			        -- scripts/build-drift-deck.mjs, so a nearest card and a
-			        -- spread card caption a collection identically.
-			        COALESCE(i.name, r.institution) AS institution,
-			        r."objectKey",
-			        a.name AS artist,
-			        COALESCE(
-			            (SELECT array_agg(t.name ORDER BY tg.frequency DESC)
-			               FROM (
-			                   SELECT tag_id, frequency
-			                     FROM "Tagging"
-			                    WHERE resource_id = r.id
-			                    ORDER BY frequency DESC
-			                    LIMIT 8
-			               ) tg
-			               JOIN "Tag" t ON t.id = tg.tag_id),
-			            ARRAY[]::text[]
-			        ) AS motifs
-			   FROM best b
-			   JOIN "Resource" r ON r.id = b.resource_id
-			   LEFT JOIN "Artist" a ON a.id = r.artist_id
-			   LEFT JOIN "Institution" i ON i.id = r.institution_id
-			  WHERE r."objectKey" IS NOT NULL
-			  ORDER BY b.distance
-			  LIMIT $4`,
-			literal,
-			limit * NEAREST_OVERFETCH * PAINTER_OVERFETCH,
-			excluded,
-			limit * PAINTER_OVERFETCH,
-			POOL,
-		)
+	const best = new Map<number, number>()
+	for (const hit of await resolveMatches(matches)) {
+		if (excluded.has(hit.resourceId)) continue
+		const held = best.get(hit.resourceId)
+		if (held === undefined || hit.distance < held) {
+			best.set(hit.resourceId, hit.distance)
+		}
+	}
+	const candidates = [...best]
+		.sort(([, a], [, b]) => a - b)
+		.slice(0, limit * PAINTER_OVERFETCH)
+
+	const works = await prisma.resource.findMany({
+		where: {
+			id: { in: candidates.map(([id]) => id) },
+			objectKey: { not: null },
+		},
+		select: {
+			id: true,
+			title: true,
+			titleEn: true,
+			notBefore: true,
+			notAfter: true,
+			institution: true,
+			objectKey: true,
+			artist: { select: { name: true } },
+			// The register's name where the holder was reconciled. Cards built
+			// into the deck resolve this the same way, in
+			// scripts/build-drift-deck.mjs, so a nearest card and a spread card
+			// caption a collection identically.
+			institutionRef: { select: { name: true } },
+			taggings: {
+				orderBy: { frequency: 'desc' },
+				take: 8,
+				select: { tag: { select: { name: true } } },
+			},
+		},
+	})
+	const byId = new Map(works.map((work) => [work.id, work]))
+	const rows = candidates.flatMap(([id, distance]) => {
+		const work = byId.get(id)
+		if (!work) return []
+		return [
+			{
+				resource_id: id,
+				distance,
+				title: work.title,
+				title_en: work.titleEn,
+				not_before: work.notBefore,
+				not_after: work.notAfter,
+				institution: work.institutionRef?.name ?? work.institution,
+				objectKey: work.objectKey,
+				artist: work.artist?.name ?? null,
+				motifs: work.taggings.map((tagging) => tagging.tag.name),
+			},
+		]
 	})
 
 	// Nearest by reading, then thinned by hand — the two rules the deck builder
@@ -696,11 +697,11 @@ async function motifLift(driftId: string): Promise<{
 	against: Array<MotifLift>
 }> {
 	const rows = await prisma.$queryRaw<
-		Array<{ name: string; pulled: number; shown: number }>
+		Array<{ name: string; pulled: number | bigint; shown: number | bigint }>
 	>`
 		SELECT t.name,
-		       count(*) FILTER (WHERE v.verdict = 'PULL')::int AS pulled,
-		       count(*)::int AS shown
+		       count(*) FILTER (WHERE v.verdict = 'PULL') AS pulled,
+		       count(*) AS shown
 		  FROM "DriftVerdict" v
 		  JOIN "Tagging" tg ON tg.resource_id = v.resource_id
 		  JOIN "Tag" t ON t.id = tg.tag_id
@@ -710,28 +711,39 @@ async function motifLift(driftId: string): Promise<{
 		HAVING count(*) >= 3
 	`
 
-	return scoreMotifs(rows)
+	return scoreMotifs(
+		rows.map((row) => ({
+			name: row.name,
+			pulled: Number(row.pulled),
+			shown: Number(row.shown),
+		})),
+	)
 }
 
 async function periodSplit(driftId: string): Promise<Array<PeriodSplit>> {
+	// Grouped by year and bucketed here: SQLite's integer division truncates
+	// towards zero, which is not a floor for BCE dates.
 	const rows = await prisma.$queryRaw<
-		Array<{ century: number; pulled: number; shown: number }>
+		Array<{ year: number; pulled: number | bigint; shown: number | bigint }>
 	>`
-		SELECT (floor((COALESCE(r.not_before, r.not_after) - 1) / 100) + 1)::int AS century,
-		       count(*) FILTER (WHERE v.verdict = 'PULL')::int AS pulled,
-		       count(*)::int AS shown
+		SELECT COALESCE(r.not_before, r.not_after) AS year,
+		       count(*) FILTER (WHERE v.verdict = 'PULL') AS pulled,
+		       count(*) AS shown
 		  FROM "DriftVerdict" v
 		  JOIN "Resource" r ON r.id = v.resource_id
 		 WHERE v.drift_id = ${driftId}
 		   AND COALESCE(r.not_before, r.not_after) IS NOT NULL
-		 GROUP BY 1
-		 ORDER BY 1
+		 GROUP BY year
 	`
-	return rows.map((row) => ({
-		century: Number(row.century),
-		pulled: Number(row.pulled),
-		shown: Number(row.shown),
-	}))
+	const byCentury = new Map<number, PeriodSplit>()
+	for (const row of rows) {
+		const century = Math.floor((Number(row.year) - 1) / 100) + 1
+		const split = byCentury.get(century) ?? { century, pulled: 0, shown: 0 }
+		split.pulled += Number(row.pulled)
+		split.shown += Number(row.shown)
+		byCentury.set(century, split)
+	}
+	return [...byCentury.values()].sort((a, b) => a.century - b.century)
 }
 
 export async function buildReadout(state: DriftState): Promise<DriftReadout> {

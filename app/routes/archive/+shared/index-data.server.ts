@@ -2,6 +2,7 @@ import { verificationLabel } from '#app/utils/archive.ts'
 import { cache, cachified } from '#app/utils/cache.server.ts'
 import { prisma } from '#app/utils/db.server.ts'
 import {
+	MAX_TOP_K,
 	searchInterpretations,
 	type SemanticHit,
 } from '#app/utils/semantic-search.server.ts'
@@ -37,16 +38,28 @@ const MOTIFS_PER_WORK = 12
  *
  * This is the whole cost of post-filtering: the facets cannot be pushed into
  * the ANN scan, so the scan has to be wide enough that a narrow facet still has
- * something to keep. 400 is roughly six pages of survivors in the common case
- * and stays well inside what an IVFFlat scan on the 1 GB instance will do
- * without complaint. It is also a ceiling the interface has to admit to — a
- * `sense` result is never "every work in the archive that matches", and
- * `SenseReport.capped` says so when the ceiling is reached.
+ * something to keep. Vectorize returns at most `MAX_TOP_K` (100) readings per
+ * query, which collapse to somewhat fewer works, so this asks for all of them.
+ * It is a ceiling the interface has to admit to — a `sense` result is never
+ * "every work in the archive that matches", and `SenseReport.capped` says so
+ * when the ceiling is reached.
  */
-const SENSE_CANDIDATES = 400
+const SENSE_CANDIDATES = MAX_TOP_K
 
 /** How much of a matched passage is shown beside a result. */
 const EXCERPT_LENGTH = 180
+
+/**
+ * D1 refuses a LIKE pattern over 50 bytes, and `contains` wraps the text in two
+ * `%`. Cutting a longer query to its first 48 bytes widens the match rather
+ * than failing it — the reader still sees every work that matched.
+ */
+function likeSafe(text: string) {
+	const bytes = new TextEncoder().encode(text)
+	if (bytes.length <= 48) return text
+	// Decoding a cut that lands inside a character leaves a U+FFFD; drop it.
+	return new TextDecoder().decode(bytes.slice(0, 48)).replace(/\uFFFD$/, '')
+}
 
 function buildWhere(f: ArchiveFilters): Prisma.ResourceWhereInput {
 	// Conditions are collected into AND so that two filters touching the same
@@ -55,11 +68,13 @@ function buildWhere(f: ArchiveFilters): Prisma.ResourceWhereInput {
 	const and: Array<Prisma.ResourceWhereInput> = []
 
 	if (f.q) {
+		const q = likeSafe(f.q)
 		and.push({
 			OR: [
-				{ title: { contains: f.q, mode: 'insensitive' } },
-				{ titleEn: { contains: f.q, mode: 'insensitive' } },
-				{ artist: { name: { contains: f.q, mode: 'insensitive' } } },
+				// SQLite's LIKE already ignores case, for ASCII letters only.
+				{ title: { contains: q } },
+				{ titleEn: { contains: q } },
+				{ artist: { name: { contains: q } } },
 			],
 		})
 	}
@@ -67,7 +82,8 @@ function buildWhere(f: ArchiveFilters): Prisma.ResourceWhereInput {
 	if (f.motif) {
 		and.push({
 			taggings: {
-				some: { tag: { name: { equals: f.motif, mode: 'insensitive' } } },
+				// "Tag"."name" is declared COLLATE NOCASE in the migration.
+				some: { tag: { name: { equals: f.motif } } },
 			},
 		})
 	}
@@ -120,7 +136,7 @@ function buildWhere(f: ArchiveFilters): Prisma.ResourceWhereInput {
  * The order of the deal: the stored permutation, tie-broken by id.
  *
  * `shuffle` is a double and collisions across 54,497 draws are vanishingly
- * unlikely, but an order that is only *almost* total is one Postgres may return
+ * unlikely, but an order that is only *almost* total is one SQL may return
  * differently on two runs of the same query — which for a paginated ring means
  * a work shown twice and another never.
  */
@@ -298,24 +314,25 @@ async function dealPage(
 /**
  * The index ranked by meaning: the vector index proposes, the facets dispose.
  *
- * The two halves cannot be one query. pgvector's IVFFlat index is consulted
- * before any `WHERE` on `Resource` can be applied, so a filter pushed into the
+ * The two halves cannot be one query. Vectorize lives outside the database and
+ * knows nothing of `Resource`, so a filter pushed into the
  * ANN scan either defeats the index or silently changes what "nearest" means.
  * The honest arrangement is therefore post-filtering: take a wide band of
  * nearest works, narrow it in SQL, and disclose both numbers to the reader so a
  * thin page reads as the fact it is rather than as an absence of matching art.
  *
  * Ordering and pagination move into memory here for the same reason — the rank
- * exists only in the vector result, and asking Postgres to re-sort by it would
- * mean shipping 400 distances into the query.
+ * exists only in the vector result, and asking the database to re-sort by it
+ * would mean shipping every distance into the query.
  */
 async function loadRankedIndex(
 	filters: ArchiveFilters,
 	timings?: Timings,
 ): Promise<ArchiveIndexData> {
 	let hits: Array<SemanticHit>
+	let capped: boolean
 	try {
-		hits = await senseCandidates(filters.sense, timings)
+		;({ hits, capped } = await senseCandidates(filters.sense, timings))
 	} catch (error) {
 		// The index is the archive's front door (§5). A Workers AI outage or a missing grant
 		// on the embedding table must cost the reader the ranking, not the
@@ -376,7 +393,7 @@ async function loadRankedIndex(
 			query: filters.sense,
 			candidates: hits.length,
 			matched: ranked.length,
-			capped: hits.length >= SENSE_CANDIDATES,
+			capped,
 			coverage,
 			error: null,
 		},
@@ -386,14 +403,15 @@ async function loadRankedIndex(
 /**
  * The nearest works to a phrase, cached by that phrase.
  *
- * Worth caching twice over: every miss is a Workers AI call *and* an ANN scan
- * over 108k rows, and paging through one result set would otherwise repeat both
+ * Worth caching twice over: every miss is a Workers AI call *and* a Vectorize
+ * query, and paging through one result set would otherwise repeat both
  * for every page. Keyed by digest because the phrase is reader-supplied — a raw
  * query string is not a safe cache key at any length.
  */
 async function senseCandidates(query: string, timings?: Timings) {
 	return cachified({
-		key: `archive:sense:v1:${await queryDigest(query)}`,
+		// v2: Vectorize, and the value became `{ hits, capped }`.
+		key: `archive:sense:v2:${await queryDigest(query)}`,
 		cache,
 		timings,
 		ttl: 1000 * 60 * 60,
@@ -467,9 +485,11 @@ async function loadSenseCoverage(
 			staleWhileRevalidate: 1000 * 60 * 60 * 24,
 			async getFreshValue() {
 				const [embedded, publishedReadings] = await Promise.all([
-					prisma.$queryRaw<Array<{ readings: number; works: number }>>`
-						SELECT count(*)::int AS readings,
-						       count(DISTINCT resource_id)::int AS works
+					prisma.$queryRaw<
+						Array<{ readings: number | bigint; works: number | bigint }>
+					>`
+						SELECT count(*) AS readings,
+						       count(DISTINCT resource_id) AS works
 						FROM "InterpretationEmbedding"
 					`,
 					prisma.interpretation.count({
@@ -477,8 +497,8 @@ async function loadSenseCoverage(
 					}),
 				])
 				return {
-					works: embedded[0]?.works ?? 0,
-					readings: embedded[0]?.readings ?? 0,
+					works: Number(embedded[0]?.works ?? 0),
+					readings: Number(embedded[0]?.readings ?? 0),
 					publishedReadings,
 				}
 			},
@@ -531,13 +551,14 @@ async function loadFacets(timings?: Timings): Promise<ArchiveFacets> {
 					prisma.resource.count({
 						where: { institution: { not: null }, institutionId: null },
 					}),
-					prisma.$queryRaw<Array<{ century: number; count: bigint }>>`
-					SELECT FLOOR((COALESCE("not_before", "not_after") - 1) / 100) + 1 AS century,
-					       COUNT(*)::bigint AS count
+					// Grouped by year here and by century below: SQLite's integer
+					// division truncates towards zero, which is not a floor for BCE.
+					prisma.$queryRaw<Array<{ year: number; count: number | bigint }>>`
+					SELECT COALESCE("not_before", "not_after") AS year,
+					       COUNT(*) AS count
 					FROM "Resource"
 					WHERE COALESCE("not_before", "not_after") IS NOT NULL
-					GROUP BY century
-					ORDER BY century ASC
+					GROUP BY year
 				`,
 				])
 
@@ -561,11 +582,26 @@ async function loadFacets(timings?: Timings): Promise<ArchiveFacets> {
 					works: held.reduce((sum, i) => sum + i.works, 0),
 					unreconciled,
 				},
-				centuries: centuries.map((c) => ({
-					century: Number(c.century),
-					count: Number(c.count),
-				})),
+				centuries: centuryCounts(centuries),
 			}
 		},
 	})
+}
+
+/** Century of a year, by the archive's convention: 1500 is the 15th, 1501 the 16th. */
+function centuryOf(year: number) {
+	return Math.floor((year - 1) / 100) + 1
+}
+
+function centuryCounts(
+	years: Array<{ year: number; count: number | bigint }>,
+): Array<{ century: number; count: number }> {
+	const counts = new Map<number, number>()
+	for (const { year, count } of years) {
+		const century = centuryOf(Number(year))
+		counts.set(century, (counts.get(century) ?? 0) + Number(count))
+	}
+	return [...counts]
+		.sort(([a], [b]) => a - b)
+		.map(([century, count]) => ({ century, count }))
 }

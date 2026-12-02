@@ -1,3 +1,4 @@
+import { PrismaD1 } from '@prisma/adapter-d1'
 import { createRequestHandler, type ServerBuild } from 'react-router'
 import { runWithCloudflare } from '#app/utils/cloudflare.server.ts'
 import { createPrismaClient, runWithPrisma } from '#app/utils/db.server.ts'
@@ -54,38 +55,6 @@ async function checkRateLimit(request: Request, env: Env) {
 	})
 }
 
-function closePrismaAfterResponse(
-	response: Response,
-	client: ReturnType<typeof createPrismaClient>,
-	ctx: ExecutionContext,
-) {
-	const disconnect = () =>
-		client.$disconnect().catch((error: unknown) => {
-			console.error('Failed to disconnect Prisma from Hyperdrive', error)
-		})
-
-	if (!response.body) {
-		ctx.waitUntil(disconnect())
-		return response
-	}
-
-	const stream = new TransformStream<Uint8Array, Uint8Array>()
-	ctx.waitUntil(
-		response.body
-			.pipeTo(stream.writable)
-			.catch((error: unknown) => {
-				console.error('Failed to stream the Worker response', error)
-			})
-			.finally(disconnect),
-	)
-
-	return new Response(stream.readable, {
-		headers: response.headers,
-		status: response.status,
-		statusText: response.statusText,
-	})
-}
-
 export default {
 	async fetch(request, env, ctx) {
 		const url = new URL(request.url)
@@ -98,12 +67,12 @@ export default {
 			return Response.redirect(url, 302)
 		}
 
-		// Rate limit before opening a Hyperdrive client so a flood cannot exhaust
-		// the connection pool.
+		// Rate limit before building a database client so a flood is turned away
+		// before it costs a D1 query.
 		const rateLimited = await checkRateLimit(request, env)
 		if (rateLimited) return withSecurityHeaders(rateLimited)
 
-		const client = createPrismaClient(env.HYPERDRIVE.connectionString)
+		const client = createPrismaClient(new PrismaD1(env.DB))
 		return runWithCloudflare({ env, ctx }, () =>
 			runWithPrisma(client, async () => {
 				const serverBuild = await loadBuild()
@@ -111,11 +80,7 @@ export default {
 					serverBuild,
 					cloudflare: { env, ctx },
 				})
-				return closePrismaAfterResponse(
-					withSecurityHeaders(response),
-					client,
-					ctx,
-				)
+				return withSecurityHeaders(response)
 			}),
 		)
 	},

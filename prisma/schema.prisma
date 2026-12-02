@@ -15,8 +15,13 @@ generator workerClient {
   engineType = "client"
 }
 
+// Cloudflare D1 in production (the Worker's `DB` binding, through
+// @prisma/adapter-d1); a local SQLite file through better-sqlite3 for the Node
+// harness, tests and scripts. Prisma does not run migrations here: they are
+// plain SQL in `prisma/migrations`, applied by `wrangler d1 migrations apply`
+// remotely and by `scripts/lib/local-db.mjs` locally. See docs/database.md.
 datasource db {
-  provider = "postgresql"
+  provider = "sqlite"
   url      = env("DATABASE_URL")
 }
 
@@ -149,7 +154,7 @@ model Passkey {
 }
 
 // Legacy Candid Garden domain data is retained while the application routes are
-// migrated separately. Image binaries are never stored in PostgreSQL: legacy
+// migrated separately. Image binaries are never stored in the database: legacy
 // source paths are kept for audit/compatibility and objectKey points to the
 // private production S3 bucket.
 model Artist {
@@ -187,7 +192,7 @@ model Resource {
   /// open in *some* order and every meaningful one puts the same 60 works at the
   /// head of the archive forever — ordering by title opens on 120 sheets of one
   /// Hiroshige series, which is a fact about the alphabet, not the collection.
-  shuffle       Float   @default(dbgenerated("random()"))
+  shuffle       Float   @default(dbgenerated("(abs(random()) / 9223372036854775807.0)"))
 
   artist                Artist?                   @relation(fields: [artistId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   institutionRef        Institution?              @relation(fields: [institutionId], references: [id], onDelete: SetNull, onUpdate: Cascade)
@@ -281,26 +286,22 @@ model Interpretation {
   @@index([resourceId, level, publishedAt])
 }
 
-/// One bge-m3 vector per interpretation, for the semantic search in
-/// `app/utils/semantic-search.server.ts`.
+/// Which interpretations have a bge-m3 vector in the Vectorize index, and of
+/// what text.
 ///
-/// Prisma cannot read or write `vector` columns — a model carrying a required
-/// `Unsupported` field is excluded from `create`/`update` and the column never
-/// appears in a select — so every write goes through
-/// `scripts/embed-interpretations.mjs` and every read through `$queryRaw`. The
-/// model is declared here anyway so `prisma migrate` does not see the table as
-/// drift and try to drop it. The vector index has no schema representation and
-/// lives only in the migrations — currently IVFFlat, see
-/// `20260803190000_replace_hnsw_with_ivfflat` for why it is not HNSW.
+/// The vectors themselves live in Vectorize (the Worker's `VECTORIZE` binding),
+/// keyed by `interpretationId`; this table is the ledger beside them. It is what
+/// maps a vector id back to its work and level, what `inputHash` is checked
+/// against to find stale vectors, and what the archive counts for its coverage
+/// line. `scripts/embed-interpretations.mjs` writes both halves together.
 model InterpretationEmbedding {
-  interpretationId String                      @id @map("interpretation_id")
-  resourceId       Int                         @map("resource_id")
+  interpretationId String   @id @map("interpretation_id")
+  resourceId       Int      @map("resource_id")
   level            Int
-  embedding        Unsupported("vector(1024)")
   model            String
-  inputHash        String                      @map("input_hash")
-  createdAt        DateTime                    @default(now())
-  updatedAt        DateTime                    @updatedAt
+  inputHash        String   @map("input_hash")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   interpretation Interpretation @relation(fields: [interpretationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   resource       Resource       @relation(fields: [resourceId], references: [id], onDelete: Cascade, onUpdate: Cascade)
@@ -333,10 +334,6 @@ model Tag {
 
   @@index([name, language])
   @@index([category, safety])
-  /// Trigrams, because the motif filter matches names case-insensitively and no
-  /// b-tree answers ILIKE — `@@index([name, language])` above is consulted for
-  /// exact lookups and skipped for the one the archive's readers actually use.
-  @@index([name(ops: raw("gin_trgm_ops"))], map: "Tag_name_trgm_idx", type: Gin)
 }
 
 model Tagging {

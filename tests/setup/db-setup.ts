@@ -1,53 +1,37 @@
-import { execaCommand } from 'execa'
+import { rmSync } from 'node:fs'
+import path from 'node:path'
 import { afterAll, beforeAll, beforeEach } from 'vitest'
+import { applyMigrations } from '../../scripts/lib/local-db.ts'
 
-const testDatabaseUrl = process.env.TEST_DATABASE_URL
-if (!testDatabaseUrl) {
-	throw new Error(
-		'TEST_DATABASE_URL is required. It must point to a dedicated PostgreSQL test database.',
-	)
-}
-
-const parsedTestDatabaseUrl = new URL(testDatabaseUrl)
-const databaseName = parsedTestDatabaseUrl.pathname.slice(1)
-if (!/(^|[_-])test($|[_-])/.test(databaseName)) {
-	throw new Error(
-		`Refusing to reset PostgreSQL database "${databaseName}" because its name does not contain "test".`,
-	)
-}
-
+// One SQLite file per vitest worker, rebuilt from the migrations on every run,
+// so tests never touch the development database and never see each other.
 const poolId = (process.env.VITEST_POOL_ID || '0').replace(
 	/[^a-zA-Z0-9_]/g,
 	'_',
 )
-const schema = `vitest_${poolId}`
-parsedTestDatabaseUrl.searchParams.set('schema', schema)
-process.env.DATABASE_URL = parsedTestDatabaseUrl.toString()
+const databaseFile = path.resolve('tests/.db', `test-${poolId}.db`)
+process.env.DATABASE_URL = `file:${databaseFile}`
 
-beforeAll(async () => {
-	await execaCommand(
-		'npx prisma migrate reset --force --skip-seed --skip-generate',
-		{
-			stdio: 'inherit',
-			env: {
-				...process.env,
-				DATABASE_URL: process.env.DATABASE_URL,
-				// The URL guard above ensures only a dedicated test database is reset.
-				PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION: 'true',
-			},
-		},
-	)
+// Once per worker process, not per test file: the Prisma client is remembered
+// on globalThis across test files, and deleting the file under an open
+// connection would leave it writing to the unlinked copy.
+const ready = globalThis as { __testDatabaseReady?: boolean }
+
+beforeAll(() => {
+	if (ready.__testDatabaseReady) return
+	for (const suffix of ['', '-wal', '-shm', '-journal']) {
+		rmSync(databaseFile + suffix, { force: true })
+	}
+	applyMigrations(databaseFile)
+	ready.__testDatabaseReady = true
 })
 
 beforeEach(async () => {
 	// Keep the roles and permissions seeded by the baseline migration while
 	// removing user-created data between tests. Cascades cover related records.
 	const { prisma } = await import('#app/utils/db.server.ts')
-	// Raw SQL bypasses the schema the adapter applies to generated queries, so
-	// name the per-worker schema explicitly here.
-	await prisma.$executeRawUnsafe(
-		`TRUNCATE TABLE "${schema}"."Verification", "${schema}"."User" CASCADE`,
-	)
+	await prisma.$executeRawUnsafe('DELETE FROM "Verification"')
+	await prisma.$executeRawUnsafe('DELETE FROM "User"')
 })
 
 afterAll(async () => {

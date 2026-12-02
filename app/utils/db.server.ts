@@ -1,29 +1,22 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { remember } from '@epic-web/remember'
-import { PrismaPg } from '@prisma/adapter-pg'
+import { createLocalAdapter } from '#db-adapter'
 import { PrismaClient } from '#prisma-client'
 
 const prismaContext = new AsyncLocalStorage<PrismaClient>()
 
-/**
- * Prisma's own URL convention carries the schema in a `?schema=` search param,
- * but `pg` ignores it, so the driver adapter has to be told separately or every
- * query lands on whatever `search_path` defaults to.
- */
-function getSchemaFromConnectionString(connectionString: string) {
-	try {
-		return new URL(connectionString).searchParams.get('schema') ?? undefined
-	} catch {
-		return undefined
-	}
-}
+type Adapter = NonNullable<
+	NonNullable<ConstructorParameters<typeof PrismaClient>[0]>['adapter']
+>
 
-export function createPrismaClient(connectionString: string) {
+/**
+ * The Worker builds one of these per request from its D1 binding
+ * (`new PrismaD1(env.DB)`, see workers/app.ts); the Node harness and tests
+ * build one from a local SQLite file.
+ */
+export function createPrismaClient(adapter: Adapter) {
 	return new PrismaClient({
-		adapter: new PrismaPg(
-			{ connectionString },
-			{ schema: getSchemaFromConnectionString(connectionString) },
-		),
+		adapter,
 		log: [
 			{ level: 'error', emit: 'stdout' },
 			{ level: 'warn', emit: 'stdout' },
@@ -33,13 +26,13 @@ export function createPrismaClient(connectionString: string) {
 
 function getLocalPrismaClient() {
 	return remember('prisma', () => {
-		const connectionString = process.env.DATABASE_URL
-		if (!connectionString) {
+		const databaseUrl = process.env.DATABASE_URL
+		if (!databaseUrl) {
 			throw new Error(
-				'DATABASE_URL is required outside the Cloudflare Workers runtime',
+				'DATABASE_URL (a file: URL to a SQLite database) is required outside the Cloudflare Workers runtime',
 			)
 		}
-		return createPrismaClient(connectionString)
+		return createPrismaClient(createLocalAdapter(databaseUrl))
 	})
 }
 
@@ -53,8 +46,8 @@ export function runWithPrisma<T>(client: PrismaClient, callback: () => T): T {
 
 /**
  * Existing loaders and actions import this proxy. In Workers it resolves to the
- * request-local Hyperdrive client; the Node development/test server falls back
- * to the local DATABASE_URL client.
+ * request-local D1 client; the Node development/test server falls back to the
+ * local DATABASE_URL client.
  */
 export const prisma = new Proxy({} as PrismaClient, {
 	get(_target, property) {

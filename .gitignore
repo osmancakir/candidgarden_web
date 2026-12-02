@@ -31,3 +31,7 @@ node_modules
 
 # instagram posts
 /output/
+# Local SQLite databases (dev, tests, D1 import staging)
+/prisma/*.db*
+/tests/.db
+/.d1-import

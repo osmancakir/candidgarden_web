@@ -35,12 +35,13 @@ import { type Route } from './+types/atlas.ts'
 /**
  * How many readings a query lights.
  *
- * Larger than the index's 400, and for a different reason: a list is read and a
- * constellation is only seen. Below a couple of hundred the lit points read as
- * scattered dust rather than as a shape, and the whole question the map exists
- * to answer — one cluster or several — stops being visible.
+ * As many as one Vectorize query returns. A list is read and a constellation is
+ * only seen, so more would read better — below a couple of hundred the lit
+ * points start to look like scattered dust rather than a shape — but 100 is
+ * the service's ceiling (`MAX_TOP_K` in semantic-search.server.ts, not imported
+ * because the page component reads this too), and a query cannot page past it.
  */
-const ATLAS_POINTS = 900
+const ATLAS_POINTS = 100
 
 export const meta: Route.MetaFunction = () => [
 	{ title: 'Atlas · Candid Garden' },
@@ -67,7 +68,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 
 	try {
 		const hits = await cachified({
-			key: `atlas:sense:v1:${await queryDigest(query)}`,
+			key: `atlas:sense:v2:${await queryDigest(query)}`,
 			cache,
 			timings,
 			ttl: 1000 * 60 * 60,

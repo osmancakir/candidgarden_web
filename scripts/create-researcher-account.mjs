@@ -1,11 +1,11 @@
 /**
- * Creates the Städel researcher account, on production RDS or on the local
+ * Creates the Städel researcher account, on production D1 or on the local
  * development database.
  *
  * The app has no admin UI for minting accounts and public signup would send a
  * verification email to an address nobody reads, so the row is written here
- * instead. Against production the script talks to Postgres over the same
- * verified-TLS connection the data migration uses; either way it hashes the
+ * instead. Against production the script talks to D1 over Cloudflare's REST
+ * API (CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN, "D1: Edit"); either way it hashes the
  * password with the same bcrypt cost as `getPasswordHash`, so the resulting
  * rows are indistinguishable from ones the signup flow would have produced.
  *
@@ -16,8 +16,8 @@
  *   npm run account:researcher:local -- --apply # local dev database, create
  *
  * Options:
- *   --local             Target DATABASE_URL instead of production RDS. Skips
- *                       the password prompt and the typed confirmation, and
+ *   --local             Target DATABASE_URL instead of production D1. Skips
+ *                       the typed confirmation, and
  *                       defaults the account password to `researcher` so it is
  *                       memorable while developing.
  *   --password=<value>  Use this password instead of the default.
@@ -25,20 +25,15 @@
  *                       and re-grant the role rather than failing.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
 import bcrypt from 'bcryptjs'
-import pg from 'pg'
+import Database from 'better-sqlite3'
 import prompts from 'prompts'
-
-const { Client } = pg
-
-const RDS_HOST =
-	'candidgarden-production.cvo2yi4eaqib.eu-central-1.rds.amazonaws.com'
-const RDS_PORT = 5432
-const RDS_DATABASE = 'candidgarden'
-const RDS_USER = 'cg_app'
-const RDS_CA_PATH = resolve('.wrangler/rds-global-bundle.pem')
+import {
+	d1Query,
+	sqlLiteral,
+	sqliteDate,
+	target as d1Target,
+} from './lib/cloudflare.mjs'
 
 // Login is by username, not email — see `app/routes/_auth/login.tsx`. The
 // username has to satisfy UsernameSchema, which allows no hyphens.
@@ -83,104 +78,75 @@ function createId() {
 	return `c${randomUUID().replaceAll('-', '').slice(0, 24)}`
 }
 
-async function connectToLocal() {
-	const connectionString = process.env.DATABASE_URL
-	if (!connectionString) {
+/**
+ * The two databases behind one small interface: `select` with `?` parameters,
+ * and `write` for a list of statements that must land together.
+ */
+function connectToLocal() {
+	const databaseUrl = process.env.DATABASE_URL
+	if (!databaseUrl?.startsWith('file:')) {
 		fail(
-			'DATABASE_URL is not set. Run this through `npm run account:researcher:local`, which loads .env.',
+			'DATABASE_URL must be a file: URL. Run this through `npm run account:researcher:local`, which loads .env.',
 		)
 	}
-	if (!/localhost|127\.0\.0\.1/.test(connectionString)) {
-		fail(
-			`--local refuses to run against a non-local DATABASE_URL (${new URL(connectionString).host}). Drop --local to target production deliberately.`,
-		)
+	const db = new Database(databaseUrl.replace(/^file:/, ''))
+	return {
+		select: async (sql, params = []) => db.prepare(sql).all(...params),
+		write: async (statements) =>
+			db.transaction(() => statements.forEach((sql) => db.exec(sql)))(),
+		end: async () => db.close(),
 	}
-	const client = new Client({
-		connectionString,
-		connectionTimeoutMillis: 15_000,
-		application_name: 'candidgarden-account-provisioning',
-	})
-	await client.connect()
-	await client.query("SET TIME ZONE 'UTC'")
-	return client
 }
 
-async function connectToRds(password) {
-	const ca = await readFile(RDS_CA_PATH, 'utf8').catch(() =>
-		fail(
-			`Missing RDS CA bundle at ${RDS_CA_PATH}. Download the global bundle from AWS first — see docs/amazon-rds-postgresql.md.`,
-		),
-	)
-	const client = new Client({
-		host: RDS_HOST,
-		port: RDS_PORT,
-		database: RDS_DATABASE,
-		user: RDS_USER,
-		password,
-		ssl: { ca, rejectUnauthorized: true },
-		connectionTimeoutMillis: 15_000,
-		application_name: 'candidgarden-account-provisioning',
-	})
-	await client.connect()
-	await client.query("SET TIME ZONE 'UTC'")
-	return client
+function connectToD1() {
+	const { databaseId } = d1Target('production')
+	return {
+		select: (sql, params = []) => d1Query(databaseId, sql, params),
+		// One request, so D1 runs the statements as one batch.
+		write: (statements) => d1Query(databaseId, statements.join(';\n')),
+		end: async () => {},
+	}
 }
 
-async function promptForDatabasePassword() {
-	const questions = [
+async function confirmProductionWrite() {
+	const { confirmation } = await prompts(
 		{
-			type: 'password',
-			name: 'password',
-			message: `Saved RDS password for ${RDS_USER}`,
-			validate: (value) => Boolean(value) || 'Password is required',
-		},
-	]
-	if (apply) {
-		questions.push({
 			type: 'text',
 			name: 'confirmation',
 			message: `Type CREATE ACCOUNT to write ${ACCOUNT_EMAIL} to production`,
 			validate: (value) =>
 				value === 'CREATE ACCOUNT' || 'Exact confirmation is required',
-		})
-	}
-	const answers = await prompts(questions, {
-		onCancel: () => fail('Cancelled without making database changes.'),
-	})
-	if (!answers.password) fail('Database credentials are required.')
-	if (apply && answers.confirmation !== 'CREATE ACCOUNT') {
-		fail('Exact confirmation is required.')
-	}
-	return answers.password
+		},
+		{ onCancel: () => fail('Cancelled without making database changes.') },
+	)
+	if (confirmation !== 'CREATE ACCOUNT') fail('Exact confirmation is required.')
 }
 
 async function main() {
-	// Local runs skip the prompts entirely: there is no shared secret to guard
-	// and no blast radius worth a typed confirmation.
-	const client = local
-		? await connectToLocal()
-		: await connectToRds(await promptForDatabasePassword())
+	// Local runs skip the confirmation: there is no blast radius worth one.
+	if (apply && !local) await confirmProductionWrite()
+	const client = local ? connectToLocal() : connectToD1()
 
 	try {
-		const roles = await client.query(
-			'SELECT "id", "name" FROM "Role" WHERE "name" = ANY($1)',
-			[ROLE_NAMES],
+		const roles = await client.select(
+			`SELECT "id", "name" FROM "Role" WHERE "name" IN (${ROLE_NAMES.map(() => '?').join(', ')})`,
+			ROLE_NAMES,
 		)
-		const roleIds = new Map(roles.rows.map((row) => [row.name, row.id]))
+		const roleIds = new Map(roles.map((row) => [row.name, row.id]))
 		const missingRoles = ROLE_NAMES.filter((name) => !roleIds.has(name))
 		if (missingRoles.length) {
 			fail(
-				`Missing role(s) in ${target}: ${missingRoles.join(', ')}. Run \`npx prisma migrate deploy\` against ${target} first${local ? '' : ' (CI does this on deploy)'}.`,
+				`Missing role(s) in ${target}: ${missingRoles.join(', ')}. Run ${local ? '`npm run db:migrate`' : '`npm run db:migrate:production`'} first.`,
 			)
 		}
 
-		const existing = await client.query(
-			'SELECT "id", "email", "username" FROM "User" WHERE "email" = $1 OR "username" = $2',
+		const existing = await client.select(
+			'SELECT "id", "email", "username" FROM "User" WHERE "email" = ? OR "username" = ?',
 			[ACCOUNT_EMAIL, ACCOUNT_USERNAME],
 		)
-		if (existing.rows.length && !reset) {
+		if (existing.length && !reset) {
 			fail(
-				`An account already exists (${existing.rows
+				`An account already exists (${existing
 					.map((row) => `${row.username} <${row.email}>`)
 					.join(
 						', ',
@@ -188,13 +154,13 @@ async function main() {
 			)
 		}
 
-		const userId = existing.rows[0]?.id ?? createId()
+		const userId = existing[0]?.id ?? createId()
 		const accountPassword =
 			providedPassword ?? (local ? LOCAL_DEFAULT_PASSWORD : generatePassword())
 
 		console.log('')
 		console.log(
-			`${existing.rows.length ? 'Would reset' : 'Would create'} in ${target}:`,
+			`${existing.length ? 'Would reset' : 'Would create'} in ${target}:`,
 		)
 		console.log(`  id       ${userId}`)
 		console.log(`  email    ${ACCOUNT_EMAIL}`)
@@ -209,42 +175,28 @@ async function main() {
 
 		const hash = await bcrypt.hash(accountPassword, 10)
 
-		await client.query('BEGIN')
-		try {
-			await client.query(
-				`INSERT INTO "User" ("id", "email", "username", "name", "createdAt", "updatedAt")
-				 VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-				 ON CONFLICT ("id") DO UPDATE
-				   SET "email" = EXCLUDED."email",
-				       "username" = EXCLUDED."username",
-				       "name" = EXCLUDED."name",
-				       "updatedAt" = CURRENT_TIMESTAMP`,
-				[userId, ACCOUNT_EMAIL, ACCOUNT_USERNAME, ACCOUNT_NAME],
-			)
+		const now = sqlLiteral(sqliteDate(new Date()))
+		const id = sqlLiteral(userId)
+		await client.write([
+			`INSERT INTO "User" ("id", "email", "username", "name", "createdAt", "updatedAt")
+			 VALUES (${id}, ${sqlLiteral(ACCOUNT_EMAIL)}, ${sqlLiteral(ACCOUNT_USERNAME)}, ${sqlLiteral(ACCOUNT_NAME)}, ${now}, ${now})
+			 ON CONFLICT ("id") DO UPDATE
+			   SET "email" = excluded."email",
+			       "username" = excluded."username",
+			       "name" = excluded."name",
+			       "updatedAt" = excluded."updatedAt"`,
 			// Password has no primary key, so an upsert is a delete plus insert.
-			await client.query('DELETE FROM "Password" WHERE "userId" = $1', [userId])
-			await client.query(
-				'INSERT INTO "Password" ("hash", "userId") VALUES ($1, $2)',
-				[hash, userId],
-			)
-			for (const name of ROLE_NAMES) {
-				await client.query(
-					`INSERT INTO "_RoleToUser" ("A", "B") VALUES ($1, $2)
-					 ON CONFLICT DO NOTHING`,
-					[roleIds.get(name), userId],
-				)
-			}
+			`DELETE FROM "Password" WHERE "userId" = ${id}`,
+			`INSERT INTO "Password" ("hash", "userId") VALUES (${sqlLiteral(hash)}, ${id})`,
+			...ROLE_NAMES.map(
+				(name) =>
+					`INSERT OR IGNORE INTO "_RoleToUser" ("A", "B") VALUES (${sqlLiteral(roleIds.get(name))}, ${id})`,
+			),
 			// Any session minted against the old password should not outlive it.
-			if (existing.rows.length) {
-				await client.query('DELETE FROM "Session" WHERE "userId" = $1', [
-					userId,
-				])
-			}
-			await client.query('COMMIT')
-		} catch (error) {
-			await client.query('ROLLBACK')
-			throw error
-		}
+			...(existing.length
+				? [`DELETE FROM "Session" WHERE "userId" = ${id}`]
+				: []),
+		])
 
 		console.log(`\n✔ Account written to ${target}.`)
 		console.log(

@@ -19,35 +19,29 @@ export async function loader({ request }: Route.LoaderArgs) {
 		return redirect('/users')
 	}
 
-	const like = `%${searchTerm ?? ''}%`
-	const users = await prisma.$queryRaw<
-		Array<{
-			id: string
-			username: string
-			name: string | null
-			imageId: string | null
-			imageObjectKey: string | null
-		}>
-	>`
-		SELECT
-			"User"."id",
-			"User"."username",
-			"User"."name",
-			"UserImage"."id" AS "imageId",
-			"UserImage"."objectKey" AS "imageObjectKey"
-		FROM "User"
-		LEFT JOIN "UserImage" ON "User"."id" = "UserImage"."userId"
-		WHERE "User"."username" ILIKE ${like}
-			OR "User"."name" ILIKE ${like}
-		ORDER BY (
-			SELECT "Note"."updatedAt"
-			FROM "Note"
-			WHERE "Note"."ownerId" = "User"."id"
-			ORDER BY "Note"."updatedAt" DESC
-			LIMIT 1
-		) DESC
-		LIMIT 50
-	`
+	// SQLite's LIKE ignores ASCII case, which is what ILIKE did here before.
+	// D1 caps LIKE patterns at 50 bytes; no username or name is near that.
+	const term = (searchTerm ?? '').slice(0, 24)
+	const found = await prisma.user.findMany({
+		where: term
+			? { OR: [{ username: { contains: term } }, { name: { contains: term } }] }
+			: {},
+		select: {
+			id: true,
+			username: true,
+			name: true,
+			image: { select: { id: true, objectKey: true } },
+		},
+		orderBy: { createdAt: 'desc' },
+		take: 50,
+	})
+	const users = found.map((user) => ({
+		id: user.id,
+		username: user.username,
+		name: user.name,
+		imageId: user.image?.id ?? null,
+		imageObjectKey: user.image?.objectKey ?? null,
+	}))
 	return { status: 'idle', users } as const
 }
 

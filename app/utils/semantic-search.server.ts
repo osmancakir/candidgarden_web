@@ -2,74 +2,42 @@ import { getCloudflareContext } from './cloudflare.server.ts'
 import { prisma } from './db.server.ts'
 
 /**
- * Semantic search over the Panofsky readings in `InterpretationEmbedding`.
+ * Semantic search over the Panofsky readings.
  *
- * The vectors were written by `scripts/embed-interpretations.mjs` using
- * @cf/baai/bge-m3, and queries are embedded with the same model — a query
+ * The vectors live in Vectorize (the Worker's `VECTORIZE` binding), one per
+ * interpretation and keyed by its id, written by `scripts/embed-interpretations.mjs`
+ * with @cf/baai/bge-m3. Queries are embedded with the same model — a query
  * vector from any other model is not merely worse here, it is meaningless,
  * because the two spaces have no relation to each other.
  *
  * bge-m3 needs no instruction prefix on either side, unlike the E5 family where
  * omitting `query:` degrades results without any error, so the query is
  * embedded bare while stored rows carry a title/artist heading.
+ *
+ * Vector ids map back to works through the `InterpretationEmbedding` ledger in
+ * D1 rather than through Vectorize metadata, because asking Vectorize for
+ * metadata halves the most it will return.
  */
 const MODEL = '@cf/baai/bge-m3'
 const DIMENSIONS = 1024
 
 /**
- * How far past `limit` the ANN scan reaches before rows are collapsed to one
- * per work. Both levels of a single work usually rank together — they are two
+ * The most readings one Vectorize query returns. A hard limit of the service
+ * (with values and metadata left out), and so the ceiling on every list built
+ * from a vector search: the archive's ranked index, the atlas, the drift.
+ */
+export const MAX_TOP_K = 100
+
+/**
+ * How far past `limit` the scan reaches before rows are collapsed to one per
+ * work. Both levels of a single work usually rank together — they are two
  * halves of one description — so without headroom a top-10 could resolve to
- * five artworks.
+ * five artworks. Clamped to `MAX_TOP_K`.
  */
 const OVERFETCH = 4
 
-/**
- * Lists probed per query by the IVFFlat index.
- *
- * pgvector defaults this to 1, which is not a mild default but a broken one: a
- * single list is ~1% of the corpus, so the "nearest" rows are whichever happen
- * to share one centroid with the query and recall collapses without any error.
- * pgvector's guidance is sqrt(lists), and the index is built with lists = 100
- * in `20260803190000_replace_hnsw_with_ivfflat`.
- *
- * Raising this trades latency for recall roughly linearly — it is the one knob
- * to reach for if results feel thin. It must stay an integer: it is interpolated
- * into SQL because `SET` does not take bind parameters.
- */
-const PROBES = 10
-
-/**
- * Why the planner has to be told not to scan the table.
- *
- * A 1024-dimension vector is TOASTed out of line, so `pg_relation_size` on
- * `InterpretationEmbedding` reports 16 MB against 1201 MB of real storage. The
- * planner costs a sequential scan off that 16 MB and charges nothing for
- * detoasting the ~480 MB it then reads, while production's `effective_cache_size`
- * of 360 MB — honest for a ~1 GB instance — inflates the estimated cost of
- * walking the 702 MB index. The two errors compound into a seq-scan plan costing
- * 8,350 against the index's 9,275, and that 10% margin buys a plan 25x slower:
- * 12.4s of parallel sequential scan where the index takes 0.5s.
- *
- * The margin is thin enough to flip with row growth or an instance change, so
- * this is not a production-only correction — development happens to plan it
- * right, on 40 GB of `effective_cache_size` and the same data.
- *
- * `SET LOCAL` for exactly the reason `probes` is set that way, and blunt only in
- * the abstract: the transaction holds one query whose sole sensible plan is the
- * vector index.
- */
-const DISABLE_SEQSCAN = 'SET LOCAL enable_seqscan = off'
-
-/**
- * How long the ANN transaction may run, against Prisma's 5s default.
- *
- * A cold index scan measures 3.0s on production where a warm one takes 0.5s,
- * leaving no headroom under the default — and an expired transaction does not
- * cost the reader a slow page, it costs them the ranking, because
- * `loadRankedIndex` can only degrade to the unranked index.
- */
-const TRANSACTION_TIMEOUT = 15_000
+/** The index the Node harness queries over REST, having no binding. */
+const DEFAULT_REST_INDEX = 'candidgarden-interpretations-staging'
 
 export type SemanticHit = {
 	resourceId: number
@@ -151,25 +119,122 @@ export async function embedQuery(text: string): Promise<number[]> {
 	return vector
 }
 
-/** pgvector's text input format. The driver has no native codec for `vector`. */
-function toVectorLiteral(vector: number[]) {
-	return `[${vector.join(',')}]`
+type VectorMatch = { id: string; score: number }
+
+function restTarget() {
+	const accountId = process.env.CLOUDFLARE_ACCOUNT_ID
+	const apiToken = process.env.CLOUDFLARE_API_TOKEN
+	if (!accountId || !apiToken) {
+		throw new Error(
+			'No VECTORIZE binding, and CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN are unset. ' +
+				'Semantic search needs one or the other outside the Workers runtime.',
+		)
+	}
+	const index = process.env.VECTORIZE_INDEX ?? DEFAULT_REST_INDEX
+	return {
+		url: `https://api.cloudflare.com/client/v4/accounts/${accountId}/vectorize/v2/indexes/${index}`,
+		headers: {
+			Authorization: `Bearer ${apiToken}`,
+			'Content-Type': 'application/json',
+		},
+	}
+}
+
+async function restCall<T>(path: string, body: unknown): Promise<T> {
+	const { url, headers } = restTarget()
+	const response = await fetch(`${url}/${path}`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify(body),
+	})
+	if (!response.ok) {
+		throw new Error(`Vectorize ${response.status}: ${await response.text()}`)
+	}
+	return ((await response.json()) as { result: T }).result
+}
+
+/**
+ * Nearest stored vectors to `vector`, by cosine similarity. Uses the Worker's
+ * binding, or the REST API in the Node harness — the same split as `embedQuery`.
+ */
+export async function queryVectors(
+	vector: number[],
+	{
+		topK,
+		filter,
+	}: { topK: number; filter?: Record<string, string | number | boolean> },
+): Promise<Array<VectorMatch>> {
+	const options = {
+		topK: Math.min(topK, MAX_TOP_K),
+		returnValues: false,
+		returnMetadata: 'none' as const,
+		...(filter ? { filter } : {}),
+	}
+	const index = getCloudflareContext()?.env.VECTORIZE
+	const result = index
+		? await index.query(vector, options)
+		: await restCall<{ matches: Array<VectorMatch> }>('query', {
+				vector,
+				...options,
+			})
+	return result.matches.map((match) => ({ id: match.id, score: match.score }))
+}
+
+/** Stored vectors by id. Ids Vectorize does not hold are simply absent. */
+export async function getVectors(
+	ids: Array<string>,
+): Promise<Array<{ id: string; values: number[] }>> {
+	const index = getCloudflareContext()?.env.VECTORIZE
+	const found: Array<{ id: string; values: number[] }> = []
+	// getByIds takes at most 20 ids per call.
+	for (let start = 0; start < ids.length; start += 20) {
+		const chunk = ids.slice(start, start + 20)
+		const vectors = index
+			? await index.getByIds(chunk)
+			: await restCall<Array<{ id: string; values: number[] }>>('get_by_ids', {
+					ids: chunk,
+				})
+		for (const vector of vectors) {
+			if (vector.values) {
+				found.push({ id: vector.id, values: Array.from(vector.values) })
+			}
+		}
+	}
+	return found
+}
+
+/**
+ * Vector matches resolved to their works and levels through the ledger, in the
+ * order Vectorize ranked them. A match the ledger has no row for — a vector
+ * whose interpretation has since been deleted — is dropped.
+ */
+export async function resolveMatches(matches: Array<VectorMatch>) {
+	if (matches.length === 0) return []
+	const rows = await prisma.interpretationEmbedding.findMany({
+		where: { interpretationId: { in: matches.map((match) => match.id) } },
+		select: { interpretationId: true, resourceId: true, level: true },
+	})
+	const byId = new Map(rows.map((row) => [row.interpretationId, row]))
+	return matches.flatMap((match) => {
+		const row = byId.get(match.id)
+		if (!row) return []
+		return [
+			{
+				resourceId: row.resourceId,
+				level: row.level,
+				// bge-m3 emits unit-norm vectors and the index uses cosine, so the
+				// score is the similarity and its complement is the distance.
+				similarity: match.score,
+				distance: 1 - match.score,
+			},
+		]
+	})
 }
 
 /**
  * Returns the works whose readings are closest to `query`, nearest first, one
- * row per work.
- *
- * Prisma cannot express `<=>` or read a `vector` column, so this is raw SQL.
- * The operator must stay `<=>`: the IVFFlat index is built for
- * `vector_cosine_ops`, and switching to `<#>` or `<->` silently drops to a
- * sequential scan over 108k rows rather than failing.
- *
- * Wrapped in a transaction solely so `SET LOCAL ivfflat.probes` and
- * `SET LOCAL enable_seqscan` apply to the query that follows. A plain `SET`
- * would be wrong here: Prisma hands out pooled connections, so it would leak the
- * settings to whatever ran next on that connection and, worse, would not
- * reliably be set for this one.
+ * row per work, and whether the scan ran into Vectorize's ceiling — in which
+ * case the list is the nearest band, not every work that matches.
  */
 export async function searchInterpretations({
 	query,
@@ -180,88 +245,45 @@ export async function searchInterpretations({
 	limit?: number
 	/** Restrict to iconographic (2) or iconological (3) readings. */
 	level?: 2 | 3
-}): Promise<SemanticHit[]> {
-	const vector = toVectorLiteral(await embedQuery(query))
-	const candidates = limit * OVERFETCH
+}): Promise<{ hits: Array<SemanticHit>; capped: boolean }> {
+	const vector = await embedQuery(query)
+	const topK = Math.min(limit * OVERFETCH, MAX_TOP_K)
+	const matches = await queryVectors(vector, {
+		topK,
+		filter: level ? { level } : undefined,
+	})
 
-	const rows = await prisma.$transaction(
-		async (tx) => {
-			await tx.$executeRawUnsafe(`SET LOCAL ivfflat.probes = ${PROBES}`)
-			await tx.$executeRawUnsafe(DISABLE_SEQSCAN)
-			return tx.$queryRawUnsafe<
-				Array<{ resource_id: number; level: number; distance: number }>
-			>(
-				`WITH candidates AS (
-		     SELECT e.resource_id, e.level, e.embedding <=> $1::vector AS distance
-		       FROM "InterpretationEmbedding" e
-		      ${level ? 'WHERE e.level = $4' : ''}
-		      ORDER BY e.embedding <=> $1::vector
-		      LIMIT $2
-		 ),
-		 best AS (
-		     SELECT DISTINCT ON (resource_id) resource_id, level, distance
-		       FROM candidates
-		      ORDER BY resource_id, distance
-		 )
-		 SELECT resource_id, level, distance FROM best ORDER BY distance LIMIT $3`,
-				...[vector, candidates, limit, ...(level ? [level] : [])],
-			)
-		},
-		{ timeout: TRANSACTION_TIMEOUT },
-	)
-
-	return rows.map((row) => ({
-		resourceId: row.resource_id,
-		level: row.level,
-		distance: Number(row.distance),
-		// bge-m3 emits unit-norm vectors, so this inversion is exact rather than
-		// an approximation.
-		similarity: 1 - Number(row.distance),
-	}))
+	const best = new Map<number, SemanticHit>()
+	for (const hit of await resolveMatches(matches)) {
+		const held = best.get(hit.resourceId)
+		if (!held || hit.distance < held.distance) best.set(hit.resourceId, hit)
+	}
+	const hits = [...best.values()]
+		.sort((a, b) => a.distance - b.distance)
+		.slice(0, limit)
+	return { hits, capped: matches.length >= MAX_TOP_K }
 }
 
 /**
  * The nearest readings to `query`, one row per reading rather than per work.
  *
- * The same index, the same operator, the same probes as `searchInterpretations`
- * — only the collapse is gone, so a work contributes as many points as it has
- * matching readings. `app/routes/archive/atlas.tsx` uses this to light up the
- * projection.
- *
- * `limit` runs larger here than in the ranked index: a list has to be read and
- * a constellation only has to be seen, and a few hundred lit points against
- * 89,800 dim ones is what makes the shape of a query legible.
+ * The same index as `searchInterpretations`, only the collapse is gone, so a
+ * work contributes as many points as it has matching readings.
+ * `app/routes/archive/atlas.tsx` uses this to light up the projection; it gets
+ * at most `MAX_TOP_K` points however many it asks for.
  */
 export async function searchInterpretationPoints({
 	query,
-	limit = 400,
+	limit = MAX_TOP_K,
 }: {
 	query: string
 	limit?: number
 }): Promise<Array<SemanticPoint>> {
-	const vector = toVectorLiteral(await embedQuery(query))
-
-	const rows = await prisma.$transaction(
-		async (tx) => {
-			await tx.$executeRawUnsafe(`SET LOCAL ivfflat.probes = ${PROBES}`)
-			await tx.$executeRawUnsafe(DISABLE_SEQSCAN)
-			return tx.$queryRawUnsafe<
-				Array<{ resource_id: number; level: number; distance: number }>
-			>(
-				`SELECT e.resource_id, e.level, e.embedding <=> $1::vector AS distance
-				   FROM "InterpretationEmbedding" e
-				  ORDER BY e.embedding <=> $1::vector
-				  LIMIT $2`,
-				vector,
-				limit,
-			)
-		},
-		{ timeout: TRANSACTION_TIMEOUT },
-	)
-
-	return rows.map((row) => ({
-		resourceId: row.resource_id,
-		level: row.level,
-		similarity: 1 - Number(row.distance),
+	const vector = await embedQuery(query)
+	const matches = await queryVectors(vector, { topK: limit })
+	return (await resolveMatches(matches)).map((hit) => ({
+		resourceId: hit.resourceId,
+		level: hit.level,
+		similarity: hit.similarity,
 	}))
 }

@@ -1,7 +1,7 @@
 /**
  * Embeds every published Interpretation with @cf/baai/bge-m3 and stores the
- * vector in InterpretationEmbedding, for the semantic search in
- * `app/utils/semantic-search.server.ts`.
+ * vector in Vectorize, with a ledger row in D1's InterpretationEmbedding, for
+ * the semantic search in `app/utils/semantic-search.server.ts`.
  *
  * The model is reached over the Workers AI REST API rather than a binding,
  * because this is an ordinary Node script with no Worker around it. It is the
@@ -20,20 +20,24 @@
  * so a re-run after an interrupted pass costs nothing, and a run after editing
  * some bodies re-embeds exactly those.
  *
- *   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... \
- *     node --env-file=.env scripts/embed-interpretations.mjs           # dry run
- *   … scripts/embed-interpretations.mjs --apply
- *   … scripts/embed-interpretations.mjs --apply --limit 500
+ * The vector is written before its ledger row, so an interrupted pass leaves at
+ * worst a vector the ledger does not know about yet, which the next run
+ * overwrites — never a ledger row claiming a vector that is not there.
+ *
+ *   node --env-file=.env scripts/embed-interpretations.mjs --env staging           # dry run
+ *   … scripts/embed-interpretations.mjs --env production --apply
+ *   … scripts/embed-interpretations.mjs --env production --apply --limit 500
+ *
+ * The token needs "Workers AI: Read", "D1: Edit" and "Vectorize: Edit".
  */
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
-import pg from 'pg'
-
-const { Pool } = pg
-
-/** Amazon's RDS root bundle, as used by `lib/credentials.mjs`. */
-const RDS_CA_PATH = resolve('.wrangler/rds-global-bundle.pem')
+import {
+	d1Query,
+	sqlLiteral,
+	target,
+	vectorizeUpsert,
+	vectorMetadata,
+} from './lib/cloudflare.mjs'
 
 const MODEL = '@cf/baai/bge-m3'
 const DIMENSIONS = 1024
@@ -50,7 +54,7 @@ const CHARS_PER_TOKEN = 3.2
 const TOKEN_BUDGET = 50_000
 /** Requests in flight. Four sustains ~145 rows/s without drawing 429s. */
 const CONCURRENCY = 4
-/** Rows pulled from Postgres per round trip, then split into token batches. */
+/** Rows pulled from D1 per round trip, then split into token batches. */
 const READ_BATCH_SIZE = 2000
 
 const args = new Map()
@@ -75,59 +79,14 @@ const limit = args.get('limit') ? Number(args.get('limit')) : Infinity
 
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID
 const apiToken = process.env.CLOUDFLARE_API_TOKEN
-const databaseUrl = process.env.DATABASE_URL
+const destination = target(args.get('env') ?? 'staging')
 
-if (!databaseUrl) throw new Error('DATABASE_URL is required')
 if (apply && !(accountId && apiToken)) {
 	throw new Error(
 		'CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required with --apply.\n' +
-			'Create a token with the "Workers AI: Read" permission at\n' +
+			'Create a token with "Workers AI: Read", "D1: Edit" and "Vectorize: Edit" at\n' +
 			'https://dash.cloudflare.com/profile/api-tokens',
 	)
-}
-
-/**
- * TLS settings for the target database.
- *
- * pg 8.16 and later read `sslmode=require` as `verify-full`, and Amazon's RDS
- * chain is not in Node's trust store, so a production URL otherwise fails with
- * SELF_SIGNED_CERT_IN_CHAIN. The repo already ships the RDS global CA bundle
- * for this; pinning it keeps verification on, where the usual
- * `rejectUnauthorized: false` fix would switch off the check that produced the
- * error rather than satisfying it.
- */
-async function buildSslOptions(hostname) {
-	if (hostname === 'localhost' || hostname === '127.0.0.1') return false
-	try {
-		return { ca: await readFile(RDS_CA_PATH, 'utf8'), rejectUnauthorized: true }
-	} catch {
-		throw new Error(
-			`${hostname} is not local, so its certificate must be verified against\n` +
-				`${RDS_CA_PATH}, which is missing. Download it with:\n` +
-				'  curl -o .wrangler/rds-global-bundle.pem \\\n' +
-				'    https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem',
-		)
-	}
-}
-
-/**
- * The URL is decomposed into discrete fields rather than handed to pg as a
- * `connectionString`, because pg does
- * `Object.assign({}, config, parse(config.connectionString))` — parsed values
- * win — so a `sslmode=` in the URL silently discards the `ssl` built above and
- * the connection fails with SELF_SIGNED_CERT_IN_CHAIN as though nothing were
- * configured.
- */
-async function buildPoolConfig(connectionString) {
-	const url = new URL(connectionString)
-	return {
-		host: url.hostname,
-		port: url.port ? Number(url.port) : 5432,
-		database: decodeURIComponent(url.pathname.replace(/^\//, '')),
-		user: decodeURIComponent(url.username),
-		password: decodeURIComponent(url.password),
-		ssl: await buildSslOptions(url.hostname),
-	}
 }
 
 /**
@@ -235,7 +194,7 @@ async function embedOnce(texts) {
 				continue
 			}
 			if (vectors[0].length !== DIMENSIONS) {
-				// A dimension change means the column type is now wrong, and no
+				// A dimension change means the Vectorize index is now wrong, and no
 				// amount of retrying fixes it.
 				throw new Error(
 					`${MODEL} returned ${vectors[0].length} dimensions, expected ${DIMENSIONS}`,
@@ -271,38 +230,30 @@ async function embedBatch(texts) {
 	}
 }
 
-/** pgvector's text input format; `pg` has no native codec for it. */
-function toVectorLiteral(vector) {
-	return `[${vector.join(',')}]`
-}
-
-async function writeBatch(client, rows, vectors) {
-	const values = []
-	const parameters = []
-	rows.forEach((row, index) => {
-		const base = index * 6
-		values.push(
-			`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}::vector, $${base + 5}, $${base + 6}, CURRENT_TIMESTAMP)`,
-		)
-		parameters.push(
-			row.id,
-			row.resource_id,
-			row.level,
-			toVectorLiteral(vectors[index]),
-			MODEL,
-			row.input_hash,
-		)
-	})
-	await client.query(
+async function writeBatch(rows, vectors) {
+	await vectorizeUpsert(
+		destination.vectorIndex,
+		rows.map((row, index) => ({
+			id: row.id,
+			values: vectors[index],
+			metadata: vectorMetadata(row.resource_id, row.level),
+		})),
+	)
+	const now = sqlLiteral(new Date())
+	const values = rows.map(
+		(row) =>
+			`(${sqlLiteral(row.id)}, ${row.resource_id}, ${row.level}, ${sqlLiteral(MODEL)}, ${sqlLiteral(row.input_hash)}, ${now}, ${now})`,
+	)
+	// Literals rather than bound parameters: D1 binds at most 100 per statement.
+	await d1Query(
+		destination.databaseId,
 		`INSERT INTO "InterpretationEmbedding"
-		    ("interpretation_id", "resource_id", "level", "embedding", "model", "input_hash", "updatedAt")
+		    ("interpretation_id", "resource_id", "level", "model", "input_hash", "createdAt", "updatedAt")
 		 VALUES ${values.join(', ')}
 		 ON CONFLICT ("interpretation_id") DO UPDATE SET
-		    "embedding" = EXCLUDED."embedding",
-		    "model" = EXCLUDED."model",
-		    "input_hash" = EXCLUDED."input_hash",
-		    "updatedAt" = CURRENT_TIMESTAMP`,
-		parameters,
+		    "model" = excluded."model",
+		    "input_hash" = excluded."input_hash",
+		    "updatedAt" = excluded."updatedAt"`,
 	)
 }
 
@@ -321,19 +272,12 @@ async function pooled(items, worker) {
 }
 
 async function main() {
-	// A Pool rather than a Client: `pooled` below runs CONCURRENCY writes at
-	// once, and a single Client serialises them with a deprecation warning.
-	const client = new Pool({
-		...(await buildPoolConfig(databaseUrl)),
-		max: CONCURRENCY + 1,
-		application_name: 'candidgarden-interpretation-embeddings',
-	})
-
-	const { rows: totals } = await client.query(
-		`SELECT count(*)::int AS total FROM "Interpretation" WHERE "publishedAt" IS NOT NULL`,
+	const query = (sql, params) => d1Query(destination.databaseId, sql, params)
+	const totals = await query(
+		`SELECT count(*) AS total FROM "Interpretation" WHERE "publishedAt" IS NOT NULL`,
 	)
 	console.log(
-		`${totals[0].total.toLocaleString()} published interpretations; model ${MODEL} (${DIMENSIONS}d)`,
+		`${destination.database}: ${totals[0].total.toLocaleString()} published interpretations; model ${MODEL} (${DIMENSIONS}d)`,
 	)
 	if (!apply) console.log('dry run — pass --apply to write vectors\n')
 
@@ -346,7 +290,7 @@ async function main() {
 	while (scanned < limit) {
 		// Keyset pagination on the cuid primary key. An OFFSET walk would drift
 		// as rows are written, and the write target is the table being read.
-		const { rows } = await client.query(
+		const rows = await query(
 			`SELECT i.id, i.resource_id, i.level, i.body,
 			        r.title, r.not_before, r.not_after,
 			        a.name AS artist_name,
@@ -355,9 +299,9 @@ async function main() {
 			   JOIN "Resource" r ON r.id = i.resource_id
 			   LEFT JOIN "Artist" a ON a.id = r.artist_id
 			   LEFT JOIN "InterpretationEmbedding" e ON e.interpretation_id = i.id
-			  WHERE i."publishedAt" IS NOT NULL AND i.id > $1
+			  WHERE i."publishedAt" IS NOT NULL AND i.id > ?
 			  ORDER BY i.id
-			  LIMIT $2`,
+			  LIMIT ?`,
 			[lastId, Math.min(READ_BATCH_SIZE, limit - scanned)],
 		)
 		if (rows.length === 0) break
@@ -383,7 +327,7 @@ async function main() {
 
 		await pooled(planBatches(pending), async (batch) => {
 			const vectors = await embedBatch(batch.map((row) => row.input))
-			await writeBatch(client, batch, vectors)
+			await writeBatch(batch, vectors)
 			embedded += batch.length
 		})
 
@@ -395,7 +339,7 @@ async function main() {
 	}
 
 	if (!apply) {
-		const sample = await client.query(
+		const sample = await query(
 			`SELECT i.id, i.level, i.body, r.title, r.not_before, r.not_after, a.name AS artist_name
 			   FROM "Interpretation" i
 			   JOIN "Resource" r ON r.id = i.resource_id
@@ -405,14 +349,13 @@ async function main() {
 			  LIMIT 1`,
 		)
 		console.log('\nshortest row, as it would be embedded:\n')
-		console.log(buildInput(sample.rows[0]))
+		if (sample[0]) console.log(buildInput(sample[0]))
 	}
 
 	console.log(
 		`\n${apply ? 'wrote' : 'would write'} ${embedded.toLocaleString()} vectors;` +
 			` ${skipped.toLocaleString()} already current`,
 	)
-	await client.end()
 }
 
 await main()

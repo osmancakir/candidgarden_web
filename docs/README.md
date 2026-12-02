@@ -24,8 +24,8 @@ in the coming weeks. Stay tuned!
 - [Deployment](./deployment.md) - If you skip the deployment step when starting
   your app, these are the manual steps you can follow to get things up and
   running.
-- [Amazon RDS for PostgreSQL](./amazon-rds-postgresql.md) - Local PostgreSQL and
-  production RDS setup, including pgvector.
+- [Database](./database.md) - Cloudflare D1 and Vectorize, local SQLite,
+  migrations, and the one-off move from PostgreSQL.
 - [The Atlas](./atlas.md) - The UMAP projection of the interpretation corpus:
   the offline pipeline, the shipped binary, and what the map does and does not
   claim.

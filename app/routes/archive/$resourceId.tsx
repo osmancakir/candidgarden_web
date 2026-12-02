@@ -92,7 +92,7 @@ export async function loader({ params }: Route.LoaderArgs) {
 	})
 
 	// A miss is cached as `null` rather than thrown from inside `cachified`, so
-	// that a crawler enumerating ids finds the 404 in KV instead of in Postgres.
+	// that a crawler enumerating ids finds the 404 in KV instead of in the database.
 	invariantResponse(dossier, 'Not found', { status: 404 })
 
 	return dossier
