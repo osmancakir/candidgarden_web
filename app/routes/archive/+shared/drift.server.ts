@@ -1,6 +1,7 @@
 import { createCookie } from 'react-router'
 import deckData from '#app/data/drift/deck.json'
 import notesData from '#app/data/drift/notes.json'
+import { inBatches } from '#app/utils/batches.server.ts'
 import { prisma } from '#app/utils/db.server.ts'
 import {
 	getVectors,
@@ -170,6 +171,8 @@ const MAX_NEAREST_PER_PAINTER = 2
  * choose from.
  */
 const PAINTER_OVERFETCH = 8
+/** Nearest-work ids per Resource query; see app/utils/batches.server.ts. */
+const NEAREST_IDS_PER_QUERY = 48
 
 /**
  * Rocchio's β: how far a push moves the drift vector away.
@@ -585,32 +588,39 @@ async function nearestUnseen({
 		.sort(([, a], [, b]) => a - b)
 		.slice(0, limit * PAINTER_OVERFETCH)
 
-	const works = await prisma.resource.findMany({
-		where: {
-			id: { in: candidates.map(([id]) => id) },
-			objectKey: { not: null },
-		},
-		select: {
-			id: true,
-			title: true,
-			titleEn: true,
-			notBefore: true,
-			notAfter: true,
-			institution: true,
-			objectKey: true,
-			artist: { select: { name: true } },
-			// The register's name where the holder was reconciled. Cards built
-			// into the deck resolve this the same way, in
-			// scripts/build-drift-deck.mjs, so a nearest card and a spread card
-			// caption a collection identically.
-			institutionRef: { select: { name: true } },
-			taggings: {
-				orderBy: { frequency: 'desc' },
-				take: 8,
-				select: { tag: { select: { name: true } } },
-			},
-		},
-	})
+	// Up to 96 ids, and the nested taggings load binds them again: batched so
+	// neither statement passes D1's 100 bound parameters.
+	const works = await inBatches(
+		candidates.map(([id]) => id),
+		NEAREST_IDS_PER_QUERY,
+		(ids) =>
+			prisma.resource.findMany({
+				where: {
+					id: { in: ids },
+					objectKey: { not: null },
+				},
+				select: {
+					id: true,
+					title: true,
+					titleEn: true,
+					notBefore: true,
+					notAfter: true,
+					institution: true,
+					objectKey: true,
+					artist: { select: { name: true } },
+					// The register's name where the holder was reconciled. Cards built
+					// into the deck resolve this the same way, in
+					// scripts/build-drift-deck.mjs, so a nearest card and a spread card
+					// caption a collection identically.
+					institutionRef: { select: { name: true } },
+					taggings: {
+						orderBy: { frequency: 'desc' },
+						take: 8,
+						select: { tag: { select: { name: true } } },
+					},
+				},
+			}),
+	)
 	const byId = new Map(works.map((work) => [work.id, work]))
 	const rows = candidates.flatMap(([id, distance]) => {
 		const work = byId.get(id)

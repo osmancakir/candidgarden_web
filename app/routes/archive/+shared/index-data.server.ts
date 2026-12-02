@@ -1,4 +1,5 @@
 import { verificationLabel } from '#app/utils/archive.ts'
+import { inBatches } from '#app/utils/batches.server.ts'
 import { cache, cachified } from '#app/utils/cache.server.ts'
 import { prisma } from '#app/utils/db.server.ts'
 import {
@@ -50,6 +51,8 @@ const SENSE_CANDIDATES = MAX_TOP_K
 const EXCERPT_LENGTH = 180
 /** Two bound parameters a pair, under D1's 100 per statement. */
 const EXCERPT_PAIRS_PER_QUERY = 45
+/** Leaves room under D1's 100 for the filters `buildWhere` binds alongside. */
+const RANKED_IDS_PER_QUERY = 50
 
 /**
  * D1 refuses a LIKE pattern over 50 bytes, and `contains` wraps the text in two
@@ -354,13 +357,13 @@ async function loadRankedIndex(
 
 	// `buildWhere` may return `{}`; nesting it in an AND keeps this valid either
 	// way and keeps the two conditions from overwriting one another.
-	const rows = byId.size
-		? await prisma.resource.findMany({
-				where: { AND: [buildWhere(filters), { id: { in: [...byId.keys()] } }] },
-				take: byId.size,
-				select: WORK_SELECT,
-			})
-		: []
+	const where = buildWhere(filters)
+	const rows = await inBatches([...byId.keys()], RANKED_IDS_PER_QUERY, (ids) =>
+		prisma.resource.findMany({
+			where: { AND: [where, { id: { in: ids } }] },
+			select: WORK_SELECT,
+		}),
+	)
 
 	const ranked = rows
 		.map((row) => ({ row, hit: byId.get(row.id)! }))
@@ -444,26 +447,15 @@ async function loadExcerpts(
 ): Promise<Map<string, string>> {
 	if (!wanted.length) return new Map()
 
-	// D1 binds at most 100 parameters per statement and each pair takes two.
-	// Prisma splits a long `in` list on its own but never an OR of pairs, and
-	// a sense search hands over up to 100 of them.
-	const batches: Array<typeof wanted> = []
-	for (let i = 0; i < wanted.length; i += EXCERPT_PAIRS_PER_QUERY) {
-		batches.push(wanted.slice(i, i + EXCERPT_PAIRS_PER_QUERY))
-	}
-	const rows = (
-		await Promise.all(
-			batches.map((batch) =>
-				prisma.interpretation.findMany({
-					where: {
-						OR: batch.map(({ id, level }) => ({ resourceId: id, level })),
-						publishedAt: { not: null },
-					},
-					select: { resourceId: true, level: true, body: true },
-				}),
-			),
-		)
-	).flat()
+	const rows = await inBatches(wanted, EXCERPT_PAIRS_PER_QUERY, (batch) =>
+		prisma.interpretation.findMany({
+			where: {
+				OR: batch.map(({ id, level }) => ({ resourceId: id, level })),
+				publishedAt: { not: null },
+			},
+			select: { resourceId: true, level: true, body: true },
+		}),
+	)
 
 	return new Map(
 		rows.map((row) => [`${row.resourceId}:${row.level}`, excerpt(row.body)]),
