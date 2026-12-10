@@ -387,6 +387,17 @@ export default function StadelOverview({ loaderData }: Route.ComponentProps) {
 			/>
 
 			<div className="container flex flex-col gap-14 py-12 md:py-16">
+				<RevisionNotice kind="round5" caption="new · for your check">
+					<p>
+						<strong>The texts for the full run</strong> are on the{' '}
+						<Link to="/staedel-research/round-5">round 5 page</Link>: your five
+						sheets, each with Claude’s direct text and keyword text beside the
+						round-3 text, and a note on what to look at. Saints and places
+						follow round 3 again; the banned words and the conditional for
+						associated keywords stay from round 4.
+					</p>
+				</RevisionNotice>
+
 				<RevisionNotice kind="round4" caption="where to look">
 					<p>
 						<strong>Texts:</strong> on the{' '}

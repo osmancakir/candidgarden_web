@@ -3,6 +3,7 @@ import evaluationData from '#app/data/stadel-research/evaluation.json'
 import keywordsData from '#app/data/stadel-research/keywords.json'
 import manifestData from '#app/data/stadel-research/manifest.json'
 import promptsData from '#app/data/stadel-research/prompts.json'
+import round5Data from '#app/data/stadel-research/round5.json'
 import scoreboardControlData from '#app/data/stadel-research/scoreboard-control.json'
 import scoreboardPilotData from '#app/data/stadel-research/scoreboard-pilot.json'
 import scoreboardData from '#app/data/stadel-research/scoreboard.json'
@@ -18,6 +19,7 @@ import {
 	type MediumId,
 	type ModelId,
 	type ModelTags,
+	type Round5,
 	type RoundId,
 	type RunKey,
 	type ScoreRow,
@@ -65,6 +67,8 @@ export const lines = manifest.lines
 export const round3 = manifest.round3
 export const round4 = manifest.round4
 export const revision = manifest.revision
+/** Round 5: the full-run settings on the five sheets the museum asked to check. */
+export const round5 = round5Data as unknown as Round5
 export const currentRound = rounds.at(-1)!
 /** The round before the current one: what the keyword diff compares against. */
 export const previousRound = rounds.at(-2)!

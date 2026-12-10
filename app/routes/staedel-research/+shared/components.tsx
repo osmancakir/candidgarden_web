@@ -40,6 +40,7 @@ import {
 
 const SECTIONS = [
 	{ to: '/staedel-research', label: 'Overview', end: true },
+	{ to: '/staedel-research/round-5', label: 'Round 5 · check', end: false },
 	{ to: '/staedel-research/tags', label: 'Keywords', end: false },
 	{ to: '/staedel-research/descriptions', label: 'Descriptions', end: false },
 	{ to: '/staedel-research/evaluation', label: 'Evaluation', end: false },
@@ -57,6 +58,12 @@ const SECTIONS = [
    -------------------------------------------------------------------------- */
 
 const REVISION_MARKS = {
+	round5: {
+		label: 'Round 5 · 10 Dec',
+		title:
+			'Run on 10 December 2026 with Claude Opus 5.5, the settings for the full run: round 3’s rules for saints and places, round 4’s word ban and conditional for associations.',
+		className: 'border-link bg-link text-ground',
+	},
 	round4: {
 		label: 'Round 4 · 18 Nov',
 		title:

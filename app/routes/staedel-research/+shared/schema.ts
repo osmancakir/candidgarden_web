@@ -111,6 +111,33 @@ export const FLAG_LABELS: Record<FlagCheck, { label: string; gloss: string }> =
 		},
 	}
 
+/**
+ * Round 5: the full-run settings (Claude only, the direct and the keyword
+ * text), run first on the five sheets the museum asked to check. Kept apart
+ * from the sample's rounds; see scripts/stadel-research/prepare-data.mjs.
+ */
+export type Round5Work = {
+	id: string
+	/** What to check on this sheet against rounds 3 and 4. */
+	look: Array<string>
+	keywords: ModelTags
+	texts: { direct: DescriptionSet; fromKeywords: DescriptionSet }
+}
+
+export type Round5 = {
+	id: 'round5'
+	date: string
+	label: string
+	short: string
+	model: ModelId
+	approaches: Array<'direct' | 'fromKeywords'>
+	works: Array<Round5Work>
+	prompts: Record<
+		MediumId,
+		{ tags: string; direct: string; fromKeywords: string }
+	>
+}
+
 export type ModelTags = {
 	fields: TagRecord
 	total: number

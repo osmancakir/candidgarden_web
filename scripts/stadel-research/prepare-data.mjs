@@ -18,6 +18,9 @@
  *   round4    18 Nov  GPT-6.2 Sol and      working tree, output/{dataset}/v4/
  *                     Claude Opus 5.5,     — round 4 keeps a round-3 model, so
  *                     four ways of writing   it writes to a folder of its own
+ *   round5    10 Dec  Claude Opus 5.5,     working tree, output/{prints,drawings}/v5/
+ *                     the full-run           — only the five sheets the museum
+ *                     settings              asked to check, in round5.json
  *
  * Usage:
  *   node scripts/stadel-research/prepare-data.mjs [path-to-research-repo]
@@ -27,7 +30,14 @@
  * committed so the app never needs the research repo at build time.
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -1304,7 +1314,30 @@ const round4Notes = ROUND4_NOTES.map((note) => ({
  * transcribed. If the prompt changes there, re-running this script moves the
  * page with it — the alternative is a copy that quietly stops being true.
  */
-const briefing = await importResearch('src/prompts/staedel-briefing.js')
+/**
+ * The round-4 pages show the round-4 prompts, so prompts.json is captured from
+ * the briefing as it stood at ROUND4_PROMPTS_REF. The working tree holds round
+ * 5's prompts since, and round5.json carries those. The briefing imports
+ * nothing, so its old version loads from a temporary copy.
+ */
+const ROUND4_PROMPTS_REF = 'ced8de2'
+async function importBriefingAt(ref) {
+	const source = execFileSync(
+		'git',
+		['show', `${ref}:src/prompts/staedel-briefing.js`],
+		{ cwd: RESEARCH_ROOT, encoding: 'utf8', maxBuffer: 64 << 20 },
+	)
+	const dir = mkdtempSync(join(tmpdir(), 'staedel-briefing-'))
+	const file = join(dir, 'staedel-briefing.mjs')
+	writeFileSync(file, source)
+	try {
+		return await import(pathToFileURL(file).href)
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+}
+const briefing = await importBriefingAt(ROUND4_PROMPTS_REF)
+const briefingNow = await importResearch('src/prompts/staedel-briefing.js')
 const { buildDescriptionExamples } = await importResearch(
 	'src/prompts/staedel-examples.js',
 )
@@ -1458,6 +1491,138 @@ const revision = {
 	})),
 }
 
+// ---------------------------------------------------------------------------
+// Round 5: the full-run settings, on the five sheets the museum asked to check
+
+/**
+ * Round 5 is not a fifth round of the sample. It is the setting for the full
+ * run — Claude only, the direct and the keyword text — run first on the five
+ * sheets the museum named (Leon, 10 December), so it is kept out of ROUNDS and
+ * its own file. Its output sits in the full-run datasets, output/prints/v5/ and
+ * output/drawings/v5/, where the full run will add the rest.
+ *
+ * `look` is what to check on each sheet against rounds 3 and 4, written from
+ * reading the texts; it is a guide to the comparison, not part of the output.
+ */
+const ROUND5 = {
+	id: 'round5',
+	date: '2026-12-10',
+	label: 'Round 5',
+	short: '10 Dec',
+	dir: 'v5/',
+	model: 'anthropic-claude-opus-5-5',
+	approaches: ['direct', 'fromKeywords'],
+}
+const ROUND5_SHEETS = [
+	{
+		objectNumber: '56044 D',
+		look: [
+			'No text names Venice. The round-5 keywords hold the League of Cambrai as an association again, as in round 3, but the keyword text no longer turns it into a statement about the sheet, as round 3 did („In diesem Jahr erlitt Venedig … schwere Niederlagen“).',
+			'The creature and the skull are worded as readings („lässt sich als … lesen“).',
+		],
+	},
+	{
+		objectNumber: '33656 D',
+		look: [
+			'Saints as in round 3: Petrus with the sword and Johannes are named plainly, where round 4 wrote „dürfte Johannes sein“.',
+			'Worth checking in the keyword text: it names three sleeping disciples (Petrus, Johannes, Jakobus) and says the cup of suffering appears on the rock.',
+		],
+	},
+	{
+		objectNumber: '33744 D',
+		look: [
+			'Antonius is named plainly, as the title names him. Both texts retell the legend from Athanasius’ „Vita Antonii“.',
+			'New in the keyword text: the report that the young Michelangelo copied the sheet in a painting, worded as a report („soll … haben“).',
+		],
+	},
+	{
+		objectNumber: '678 Z',
+		look: [
+			'The „Narrenschiff“ now appears in the keyword text as a reading („mag an … erinnern“). Round 3 stated it („rückt es … in die Nähe der Sittensatire“).',
+			'The direct text stays with what is on board: the drinking, the crew, the boat.',
+		],
+	},
+	{
+		objectNumber: '1493 Z',
+		look: [
+			'Both texts read the sheet as a natural-history record, plant by plant.',
+			'The keyword text reads caterpillar and butterfly side by side as a pointer to metamorphosis, worded as a reading. Round 3 named Merian’s book as a fact instead.',
+		],
+	},
+]
+
+const round5Works = ROUND5_SHEETS.map((sheet) => {
+	const slug = slugFor(sheet.objectNumber)
+	const work = works.find((w) => w.id === slug)
+	const read = (dir) => {
+		const records =
+			readRunFile(
+				ROUND5,
+				`output/${work.medium}/${ROUND5.dir}${dir}/${ROUND5.model}.json`,
+			) ?? []
+		const record = records.find((r) => r.Objektnummer === sheet.objectNumber)
+		if (!record) {
+			throw new Error(`round 5: no ${dir} for ${sheet.objectNumber}`)
+		}
+		return record
+	}
+	const tagRecord = read('tags')
+	const fields = pickTags(tagRecord)
+	const textSets = {}
+	for (const approach of APPROACHES) {
+		if (!ROUND5.approaches.includes(approach.id)) continue
+		const record = read(approach.dir)
+		textSets[approach.id] = {
+			german: { long: record.german.long, short: record.german.short },
+			english: { long: record.english.long, short: record.english.short },
+		}
+	}
+	return {
+		id: slug,
+		look: sheet.look,
+		keywords: {
+			fields,
+			total: countRecord(fields),
+			flags: ruleChecks.flagKeywords(tagRecord),
+		},
+		texts: textSets,
+	}
+})
+
+const promptsFor = async (medium) => ({
+	tags: briefingNow[
+		medium === 'prints' ? 'generateTagsPrints' : 'generateTagsDrawings'
+	](PROMPT_SPECIMEN).trim(),
+	direct: await capture(
+		briefingNow[
+			medium === 'prints'
+				? 'generateDescriptionsPrints'
+				: 'generateDescriptionsDrawings'
+		](examples[medium]),
+	),
+	fromKeywords: await capture(
+		briefingNow.generateDescriptionsFromTags(
+			medium,
+			examples[medium],
+			specimenKeywords,
+		),
+	),
+})
+
+const round5 = {
+	id: ROUND5.id,
+	date: ROUND5.date,
+	label: ROUND5.label,
+	short: ROUND5.short,
+	model: ROUND5.model,
+	approaches: ROUND5.approaches,
+	works: round5Works,
+	prompts: {
+		prints: await promptsFor('prints'),
+		drawings: await promptsFor('drawings'),
+	},
+}
+
 const manifest = {
 	experiment: '03-staedel-full-export',
 	/** The date the pilot output was generated. */
@@ -1531,6 +1696,7 @@ for (const line of [
 	write('scoreboard-control.json', scoreboardControl),
 	write('evaluation-pilot.json', evaluationPilot),
 	write('prompts.json', prompts),
+	write('round5.json', round5),
 ]) {
 	console.log(`  ${line}`)
 }
